@@ -145,9 +145,9 @@ fn an_sfz_folder_plays_and_switches_sounds() {
     while block(proc.as_mut(), &[]).1 != ProcessStatus::Sleep && Instant::now() < until {}
     plugin.set_preset(0, 0);
     let (_, status) = block(proc.as_mut(), &[]);
-    assert_eq!(
-        status,
-        ProcessStatus::Continue,
+    // (On a busy machine it may have arrived before that block.)
+    assert!(
+        status == ProcessStatus::Continue || !plugin.controls().switching(),
         "awake while a sound is on its way"
     );
     // Asleep again once it has arrived (nothing plays).

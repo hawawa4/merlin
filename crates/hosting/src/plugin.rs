@@ -111,6 +111,8 @@ pub trait SamplerControls: Send + Sync {
     /// Shapes the sound, as far as the sampler can (see [`PluginHandle::tone`]; an SFZ
     /// instrument only follows the tuning).
     fn set_tone(&self, tone: SamplerTone);
+    /// The host renders faster than real time: the audio thread may, and has to, wait for the disk.
+    fn set_offline(&self, _offline: bool) {}
     /// A chosen sound is still being read from disk; the one before it plays meanwhile.
     fn switching(&self) -> bool {
         false

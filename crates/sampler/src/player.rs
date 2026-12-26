@@ -270,6 +270,8 @@ impl Player {
         if let Some(c) = &mut self.current {
             sfz = c.sfz;
             c.controls.set_tone(tone);
+            c.controls
+                .set_offline(shared.offline.load(Ordering::Relaxed));
             let mut io = Io {
                 input: None,
                 out_l: l,

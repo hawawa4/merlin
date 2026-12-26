@@ -37,7 +37,11 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("merlin-sampler-{name}-{}", std::process::id()));
+        static N: AtomicU32 = AtomicU32::new(0);
+        // Never the folder of another test: they run at the same time.
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let d =
+            std::env::temp_dir().join(format!("merlin-sampler-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Self(d)
@@ -112,6 +116,7 @@ fn settle(s: &Sampler) {
     }
 }
 
+#[track_caller]
 fn assert_pitch(got: f32, want: f32) {
     assert!((got - want).abs() < want * 0.03, "{got} Hz, not {want}");
 }
@@ -129,12 +134,33 @@ fn an_empty_instance_is_silent() {
     assert!(s.status().choice.is_none());
 }
 
+/// A DAW bounces much faster than long samples are streamed from disk: no gaps in it.
+#[test]
+fn an_offline_render_has_all_of_a_long_sample() {
+    let dir = Dir::new("offline");
+    let s = Sampler::new(Arc::<Calls>::default()).unwrap();
+    s.set_offline(true);
+    let mut p = s.activate(f64::from(RATE));
+    s.load(dir.sine("long", 440.0));
+    for key in [69, 57, 64] {
+        let (mut out, _) = play(&mut p, 512, &[note(0, key, 100)]);
+        for _ in 0..150 {
+            out.extend(play(&mut p, 512, &[]).0);
+        }
+        let quietest = out[512..].chunks(512).map(peak).fold(1.0, f32::min);
+        assert!(quietest > 0.05, "a gap in key {key}: {quietest}");
+        play(&mut p, 24_000, &[note(0, key, 0)]);
+    }
+}
+
 #[test]
 fn plays_switches_and_goes_back() {
     let dir = Dir::new("play");
     let (low, high) = (dir.sine("low", 440.0), dir.sine("high", 1760.0));
     let host = Arc::<Calls>::default();
     let s = Sampler::new(host.clone()).unwrap();
+    // The blocks here come as fast as they can be rendered, faster than samples are streamed.
+    s.set_offline(true);
     let mut p = s.activate(f64::from(RATE));
     s.load(low.clone());
     settle(&s);
@@ -165,6 +191,7 @@ fn plays_switches_and_goes_back() {
     s.params().set(0, 0.5);
     let saved = s.save().unwrap();
     let other = Sampler::new(Arc::<Calls>::default()).unwrap();
+    other.set_offline(true);
     other.restore(&saved).unwrap();
     let mut q = other.activate(f64::from(RATE));
     settle(&other);
@@ -187,6 +214,7 @@ fn plays_switches_and_goes_back() {
 fn automation_lands_where_it_was_drawn() {
     let dir = Dir::new("automation");
     let s = Sampler::new(Arc::<Calls>::default()).unwrap();
+    s.set_offline(true);
     let mut p = s.activate(f64::from(RATE));
     s.load(dir.sine("a", 440.0));
     settle(&s);

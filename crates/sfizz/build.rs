@@ -3,7 +3,8 @@
 //! The source is sfizz's release tarball, which is not kept in the repository: the first build
 //! downloads it (pinned by version and SHA-256) and unpacks it into `vendor/sfizz-VERSION/`
 //! (gitignored), where later builds find it. Offline, download [`URL`] yourself and unpack it
-//! there, or point `MERLIN_SFIZZ_SRC` at an unpacked copy. Merlin changes none of it.
+//! there, or point `MERLIN_SFIZZ_SRC` at an unpacked copy. The unpacked source is never edited:
+//! what we change is in [`PATCHES`], applied to copies in the build folder.
 //!
 //! The source list and the flags follow sfizz's own `common.mk` (its Make build, used by the
 //! DPF and VCV Rack ports), minus OpenMP (nothing we build uses it) and libsndfile (the bundled
@@ -21,6 +22,24 @@ use sha2::{Digest, Sha256};
 const VERSION: &str = "1.2.3";
 const URL: &str = "https://github.com/sfztools/sfizz/releases/download/1.2.3/sfizz-1.2.3.tar.gz";
 const SHA256: &str = "a9339eac7620d7f0f6b44bdfe860680fab73e66efad4b5f15b21198dd9436822";
+
+/// Our changes to sfizz: the file, the text in it (exactly once), and what replaces it. All of them
+/// could go upstream.
+///
+/// 1. A voice whose sample cannot be had (it could not be read when the instrument was loaded, or
+///    256 others are still waiting to be read) gives up before it is set up, but was rendered
+///    once all the same, through a null pointer.
+const PATCHES: &[(&str, &str, &str)] = &[(
+    "Voice.cpp",
+    "    if (region == nullptr || region->disabled())
+        return;
+
+    const auto delay",
+    "    if (region == nullptr || region->disabled() || impl.state_ == State::cleanMeUp)
+        return;
+
+    const auto delay",
+)];
 
 /// sfizz itself.
 const SFIZZ: &[&str] = &[
@@ -346,6 +365,24 @@ fn source(workspace: &Path) -> PathBuf {
     root
 }
 
+/// Writes the patched files, and returns the folder they are in. They find their headers through
+/// the include folders.
+fn patch(root: &Path) -> PathBuf {
+    let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("patched");
+    std::fs::create_dir_all(&dir).expect("the build folder is writable");
+    for (file, from, to) in PATCHES {
+        let ours = dir.join(file);
+        let source = std::fs::read_to_string(root.join("src/sfizz").join(file))
+            .unwrap_or_else(|e| panic!("sfizz's {file}: {e}"));
+        assert!(
+            source.matches(from).count() == 1,
+            "the patch for sfizz's {file} no longer fits; see PATCHES in build.rs"
+        );
+        std::fs::write(&ours, source.replace(from, to)).expect("the build folder is writable");
+    }
+    dir
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let workspace = manifest.join("../..");
@@ -354,7 +391,15 @@ fn main() {
     let root = source(&workspace);
     let x86 = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "x86_64" || a == "x86");
 
-    let sfizz = |f: &&str| root.join("src/sfizz").join(f);
+    let patched = patch(&root);
+    let sfizz = |f: &&str| {
+        let ours = patched.join(f);
+        if ours.is_file() {
+            ours
+        } else {
+            root.join("src/sfizz").join(f)
+        }
+    };
     let mut cpp = base(&root, true);
     cpp.files(SFIZZ.iter().map(sfizz))
         .files(

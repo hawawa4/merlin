@@ -209,7 +209,7 @@ hand with `just package-runtime` (see [docs/wine.md](docs/wine.md)).
   - `updater`: the in-app updater
 - [devices/](devices/): controller drivers that know nothing about the app
   ([devices/README.md](devices/README.md) explains how to write one).
-- [vendor/](vendor/): yabridge and oxisynth with our patches (sfizz is downloaded into `vendor/sfizz-VERSION/` by the build, not kept here). Each has a `PATCHES.md` that
+- [vendor/](vendor/): yabridge and oxisynth with our patches (sfizz is downloaded into `vendor/sfizz-VERSION/` by the build, not kept here; our one fix to it is in `crates/sfizz/build.rs`). Each has a `PATCHES.md` that
   says what we changed and what could go upstream.
 - [build-support/](build-support/) and [tools/](tools/): the Wine patches and Dockerfiles, and
   the scripts behind the `just` recipes.

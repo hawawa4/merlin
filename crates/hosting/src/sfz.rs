@@ -151,6 +151,8 @@ struct Shared {
     gain: AtomicU32,
     /// `f32` bits of the tuning, in cents.
     tune: AtomicU32,
+    /// Rendering faster than real time.
+    offline: AtomicBool,
 }
 
 /// A synth on its way to the audio thread, with the file it plays.
@@ -202,6 +204,7 @@ impl SfzPlugin {
                 playing: AtomicU32::new(0),
                 gain: AtomicU32::new(1.0f32.to_bits()),
                 tune: AtomicU32::new(0.0f32.to_bits()),
+                offline: AtomicBool::new(false),
             }),
             worker: None,
         })
@@ -247,6 +250,10 @@ impl SamplerControls for Controls {
         self.shared
             .tune
             .store(tone.clamped().fine_tune.to_bits(), Ordering::Relaxed);
+    }
+
+    fn set_offline(&self, offline: bool) {
+        self.shared.offline.store(offline, Ordering::Relaxed);
     }
 
     fn switching(&self) -> bool {
@@ -328,6 +335,7 @@ impl PluginHandle for SfzPlugin {
             ],
             held: [false; 128],
             tuned: 0.0,
+            offline: false,
             tail_frames: (TAIL.as_secs_f64() * sample_rate) as u64,
         }))
     }
@@ -492,6 +500,16 @@ struct Fading {
     left: u64,
 }
 
+/// How long an offline render gives the synth's loader to notice new notes.
+const OFFLINE_NOTICE: Duration = Duration::from_millis(1);
+
+fn is_note(ev: &MidiEvent) -> bool {
+    matches!(
+        ev.kind(),
+        MidiKind::NoteOn { .. } | MidiKind::NoteOff { .. }
+    )
+}
+
 struct Processor {
     synth: Synth,
     /// The file `synth` plays.
@@ -509,6 +527,8 @@ struct Processor {
     held: [bool; 128],
     /// The tuning `synth` has now, in cents.
     tuned: f32,
+    /// Whether `synth` waits for the disk.
+    offline: bool,
     tail_frames: u64,
 }
 
@@ -526,6 +546,7 @@ impl Processor {
         self.playing = index;
         self.shared.playing.store(index, Ordering::Relaxed);
         self.tuned = 0.0;
+        self.offline = false;
         // The new synth never saw these keys go down; the old one hears them go up now.
         for key in 0..128u8 {
             if std::mem::take(&mut self.held[key as usize]) {
@@ -546,6 +567,15 @@ impl Processor {
             self.tuned = cents;
             self.synth
                 .set_tuning_frequency(440.0 * 2f32.powf(cents / 1200.0));
+        }
+    }
+
+    /// Follows the host's change to and from rendering faster than real time.
+    fn follow_offline(&mut self) {
+        let offline = self.shared.offline.load(Ordering::Relaxed);
+        if offline != self.offline {
+            self.offline = offline;
+            self.synth.set_offline(offline);
         }
     }
 
@@ -582,10 +612,16 @@ impl PluginProcessor for Processor {
     fn process(&mut self, io: &mut Io, events: &[MidiEvent]) -> ProcessStatus {
         self.take_new();
         self.tune();
+        self.follow_offline();
         let frames = io.frames();
         for ev in events {
             let delay = (ev.time as usize).min(frames.saturating_sub(1)) as u32;
             self.event(ev, delay);
+        }
+        if self.offline && events.iter().any(is_note) {
+            // The synth's thread has to see the new notes before their samples can be waited
+            // for. Nobody listens to an offline render, so there is time.
+            std::thread::sleep(OFFLINE_NOTICE);
         }
         self.synth.render(io.out_l, io.out_r);
         if let Some(f) = &mut self.fading {

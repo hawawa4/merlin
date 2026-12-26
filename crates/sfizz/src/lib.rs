@@ -39,6 +39,8 @@ unsafe extern "C" {
     );
     fn sfizz_set_tuning_frequency(synth: *mut RawSynth, frequency: c_float);
     fn sfizz_all_sound_off(synth: *mut RawSynth);
+    fn sfizz_enable_freewheeling(synth: *mut RawSynth);
+    fn sfizz_disable_freewheeling(synth: *mut RawSynth);
     fn sfizz_render_block(
         synth: *mut RawSynth,
         channels: *mut *mut c_float,
@@ -178,6 +180,20 @@ impl Synth {
         unsafe { sfizz_set_tuning_frequency(self.ptr(), hz) }
     }
 
+    /// For rendering faster than real time: [`render`](Self::render) then waits for the rest of
+    /// the samples it plays, which are read from disk behind the notes, instead of leaving a gap
+    /// where they are not there yet. A note counts once sfizz's own thread has seen it, a moment
+    /// after [`note_on`](Self::note_on).
+    pub fn set_offline(&mut self, offline: bool) {
+        unsafe {
+            if offline {
+                sfizz_enable_freewheeling(self.ptr());
+            } else {
+                sfizz_disable_freewheeling(self.ptr());
+            }
+        }
+    }
+
     /// Silences every voice at once.
     pub fn all_sound_off(&mut self) {
         unsafe { sfizz_all_sound_off(self.ptr()) }
@@ -234,6 +250,56 @@ mod tests {
             v.extend(((s * 0.5 * i16::MAX as f32) as i16).to_le_bytes());
         }
         v
+    }
+
+    /// sfizz checks every sample of an instrument and then reads them. One that is gone in between
+    /// leaves a region without a sound, and without our patch (see build.rs) playing it crashes
+    /// the process.
+    #[test]
+    fn survives_a_sample_that_vanished_while_loading() {
+        let dir = std::env::temp_dir().join(format!("merlin-sfizz-gone-{}", std::process::id()));
+        let (here, gone) = (dir.join("here"), dir.join("gone"));
+        std::fs::create_dir_all(&here).unwrap();
+        // Long enough that sfizz does not read it whole while it checks.
+        std::fs::write(dir.join("a.wav"), sine_wav(48_000, 48_000, 440.0)).unwrap();
+        let mut text = String::new();
+        for i in 0..256 {
+            std::fs::hard_link(dir.join("a.wav"), here.join(format!("{i}.wav"))).unwrap();
+            text += &format!("<region> sample=here/{i}.wav key={}\n", i % 128);
+        }
+        let sfz = dir.join("a.sfz");
+        std::fs::write(&sfz, text).unwrap();
+
+        let mut s = Synth::new();
+        let started = std::time::Instant::now();
+        assert!(s.load_file(&sfz));
+        let whole = started.elapsed();
+        // Take the samples away at different moments, until there were regions without a sound.
+        let hit = (0..200).any(|i| {
+            let mut s = Synth::new();
+            s.set_samples_per_block(256);
+            s.set_num_voices(256);
+            let regions = std::thread::scope(|t| {
+                t.spawn(|| {
+                    std::thread::sleep(whole * (i % 20) / 20);
+                    std::fs::rename(&here, &gone).unwrap();
+                });
+                s.load_file(&sfz);
+                s.num_regions()
+            });
+            std::fs::rename(&gone, &here).unwrap();
+            let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+            for key in 0..128 {
+                s.note_on(0, key, 100);
+            }
+            for _ in 0..4 {
+                s.render(&mut l, &mut r);
+                assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+            }
+            s.active_voices() < regions
+        });
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(hit, "the samples never vanished at the right moment");
     }
 
     #[test]
