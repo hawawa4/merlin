@@ -33,6 +33,7 @@ merlin-engine.workspace = true
 merlin-audio-io.workspace = true
 merlin-embed.workspace = true
 merlin-scanner.workspace = true
+merlin-sampler.workspace = true
 merlin-sandbox.workspace = true
 merlin-wine.workspace = true
 merlin-updater.workspace = true
@@ -54,7 +55,7 @@ winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06
 wgpu = { version = "*", default-features = false, features = ["vulkan", "wgsl"] }
 pollster = "1.0"
 
-# `cargo deb -p merlin` (after `cargo build --release -p merlin -p merlin-bridge`): the .deb of the release workflow.
+# `cargo deb -p merlin` (after `cargo build --release -p merlin -p merlin-bridge -p merlin-clap`): the .deb of the release workflow.
 # merlin-scan and merlin-plugin-host have to sit next to merlin (the app looks for them there). JACK, X11 and Vulkan are loaded at runtime,
 # so they are recommended rather than linked dependencies.
 [package.metadata.deb]
@@ -66,12 +67,14 @@ section = "sound"
 priority = "optional"
 depends = "$auto"
 recommends = "pipewire-jack | libjack-jackd2-0, libvulkan1, libxcb1"
-extended-description = "Merlin is a Linux-first live instrument host: a rack of instruments (CLAP, VST3, VST2, LV2, SoundFonts, SFZ, and Windows plugins through a Wine + yabridge runtime the app downloads on request), each with simple built-in effects, switched from MIDI controllers."
+extended-description = "Merlin is a Linux-first live instrument host: a rack of instruments (CLAP, VST3, VST2, LV2, SoundFonts, SFZ, and Windows plugins through a Wine + yabridge runtime the app downloads on request), each with simple built-in effects, switched from MIDI controllers. Also installs the Merlin CLAP plugin, which plays the same SoundFonts and SFZ instruments in Bitwig, REAPER and other DAWs."
 assets = [
     ["target/release/merlin", "usr/bin/", "755"],
     ["target/release/merlin-scan", "usr/bin/", "755"],
     ["target/release/merlin-plugin-host", "usr/bin/", "755"],
     ["target/release/merlin-bridge", "usr/bin/", "755"],
+    # The Merlin plugin, where every DAW looks. It finds /usr/bin/merlin, which draws its window.
+    ["target/release/libmerlin_clap.so", "usr/lib/clap/Merlin.clap", "644"],
     ["../packaging/merlin.desktop", "usr/share/applications/", "644"],
     ["../packaging/icons/merlin.png", "usr/share/icons/hicolor/128x128/apps/merlin.png", "644"],
     ["../packaging/icons/merlin-256.png", "usr/share/icons/hicolor/256x256/apps/merlin.png", "644"],

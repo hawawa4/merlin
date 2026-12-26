@@ -1,0 +1,20 @@
+[package]
+name = "merlin-sampler"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+merlin-hosting.workspace = true
+merlin-model.workspace = true
+merlin-dsp.workspace = true
+merlin-sandbox.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rtrb.workspace = true
+libc = "0.2"
+
+[dev-dependencies]
+assert_no_alloc.workspace = true

@@ -7,7 +7,8 @@ name: release
 # The tag must match the version, and CI has to pass before anything is built or published.
 #
 # A release holds the .deb, an AppImage, a tarball with the amd64 Linux binaries (merlin, merlin-scan, merlin-plugin-host and
-# merlin-bridge; the app looks for merlin-scan and merlin-plugin-host next to itself, so they go together) and SHA256SUMS.txt.
+# merlin-bridge; the app looks for merlin-scan and merlin-plugin-host next to itself, so they go together; and Merlin.clap, the
+# plugin for DAWs, which the .deb puts in /usr/lib/clap and the others install from Settings) and SHA256SUMS.txt.
 # The in-app updater (crates/updater, Settings > Updates) looks for exactly these file names
 # (merlin_VERSION_amd64.deb, merlin-VERSION-linux-amd64.{AppImage,tar.gz}, SHA256SUMS.txt): keep them in sync.
 # The release called `runtime` (the Wine + yabridge archive the app downloads) is separate and
@@ -78,7 +79,7 @@ jobs:
       # The in-app updater compares this with the latest release tag. Builds without it
       # (cargo run, local builds) report "dev" and never offer or apply an update.
       - name: Build
-        run: cargo build --release -p merlin -p merlin-bridge
+        run: cargo build --release -p merlin -p merlin-bridge -p merlin-clap
         env:
           MERLIN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
 
@@ -88,6 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir dist
+          # cargo-deb strips the programs only.
+          strip --strip-unneeded target/release/libmerlin_clap.so
           cargo deb -p merlin --no-build --strip -o "dist/merlin_${VERSION}_amd64.deb"
 
           name="merlin-${VERSION}-linux-amd64"
@@ -95,15 +98,16 @@ jobs:
           for b in merlin merlin-scan merlin-plugin-host merlin-bridge; do
             strip -o "$name/$b" "target/release/$b"
           done
+          cp target/release/libmerlin_clap.so "$name/Merlin.clap"
           cp LICENSE README.md "$name/"
           tar -czf "dist/$name.tar.gz" "$name"
 
-          # AppImage: the same four programs in one file. GPU, JACK and X11 libraries are not
+          # AppImage: the same four programs and the plugin in one file. GPU, JACK and X11 libraries are not
           # bundled (the app loads the machine's own at runtime). The in-app updater replaces
           # this file, so the name has to stay merlin-VERSION-linux-amd64.AppImage.
           appdir=Merlin.AppDir
           mkdir -p "$appdir/usr/bin"
-          cp "$name"/merlin "$name"/merlin-scan "$name"/merlin-plugin-host "$name"/merlin-bridge "$appdir/usr/bin/"
+          cp "$name"/merlin "$name"/merlin-scan "$name"/merlin-plugin-host "$name"/merlin-bridge "$name"/Merlin.clap "$appdir/usr/bin/"
           cp packaging/merlin.desktop "$appdir/merlin.desktop"
           cp packaging/icons/merlin-256.png "$appdir/merlin.png"
           ln -s merlin.png "$appdir/.DirIcon"
@@ -116,6 +120,8 @@ jobs:
 
           (cd dist && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           dpkg-deb -I "dist/merlin_${VERSION}_amd64.deb"
+          dpkg-deb -c "dist/merlin_${VERSION}_amd64.deb" | grep ' ./usr/lib/clap/Merlin.clap$'
+          nm -D --defined-only "$name/Merlin.clap" | grep ' clap_entry$'
 
       - uses: actions/upload-artifact@v7
         with:

@@ -26,6 +26,7 @@ mod param_panel;
 mod paths;
 mod perf;
 mod perform;
+mod plugin_window;
 mod quirks;
 mod sandbox;
 mod scan_worker;
@@ -228,6 +229,7 @@ impl App {
 
         // A plugin that took the app down while loading must not do it again.
         let interrupted = marker::quarantine_interrupted_load();
+        session::daw_plugin::refresh_in_background();
         let mut session = Session::new(
             xid,
             window.scale_factor(),
@@ -935,6 +937,10 @@ impl Running {
             Action::InstallCabinet => s.install_cabinet(),
             Action::LaunchWindowsApp(which) => s.launch_windows_app(&which),
             Action::SyncWindows => s.sync_windows_plugins(),
+            Action::InstallDawPlugin(on) => {
+                s.install_daw_plugin(on);
+                Ok(())
+            }
             Action::ShareWithDaws(on) => {
                 s.set_share_with_daws(on);
                 Ok(())
@@ -1528,8 +1534,12 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit();
                 return;
             }
-            // Back from another app (Cabinet, a vendor's installer): pick up what it installed.
-            WindowEvent::Focused(true) => run.session.scan_on_focus(),
+            // Back from another app (Cabinet, a vendor's installer, a DAW with our plugin in it):
+            // pick up what it installed or changed.
+            WindowEvent::Focused(true) => {
+                run.session.refresh_settings();
+                run.session.scan_on_focus();
+            }
             WindowEvent::Resized(size) => {
                 if let (Some(w), Some(h)) =
                     (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
@@ -1647,6 +1657,7 @@ fn parse_script() -> Vec<(Duration, Action)> {
                         "midi" => settings_ui::SettingsTab::Midi,
                         "controls" => settings_ui::SettingsTab::Controls,
                         "windows" => settings_ui::SettingsTab::Windows,
+                        "daws" => settings_ui::SettingsTab::Daws,
                         "updates" => settings_ui::SettingsTab::Updates,
                         "perf" => settings_ui::SettingsTab::Performance,
                         _ => settings_ui::SettingsTab::Plugins,
@@ -1700,6 +1711,8 @@ fn parse_script() -> Vec<(Duration, Action)> {
                 "sync" => Action::SyncWindows,
                 // daws <on | off>
                 "daws" => Action::ShareWithDaws(words.next()? == "on"),
+                // daw-plugin <on | off>
+                "daw-plugin" => Action::InstallDawPlugin(words.next()? == "on"),
                 // map <cc N | note N | program> <action> [pickup]: any device, any channel
                 "map" => {
                     use merlin_model::{Mapping, Source, SourceKind, Takeover};
@@ -2145,6 +2158,12 @@ unsafe fn set_wine_environment(settings: &Settings) {
 }
 
 fn main() -> Result<()> {
+    // The window of our plugin in a DAW: none of the rest is its business, least of all the
+    // rigs and the autosave.
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().is_some_and(|a| a == plugin_window::FLAG) {
+        return plugin_window::run(&words[1..]);
+    }
     let args = parse_args();
     paths::migrate_legacy_rigs();
     // Before anything can write a rig: copies of the rigs when this is a new version, and of the

@@ -18,6 +18,7 @@ pub enum SettingsTab {
     Midi,
     Controls,
     Windows,
+    Daws,
     Updates,
     Performance,
 }
@@ -313,12 +314,13 @@ fn readout(ui: &mut egui::Ui, label: &str, value: &str, colour: Color32) {
 }
 
 pub fn show(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec<Action>) {
-    const TABS: [(SettingsTab, &str); 7] = [
+    const TABS: [(SettingsTab, &str); 8] = [
         (SettingsTab::Plugins, "Plugins"),
         (SettingsTab::Audio, "Audio"),
         (SettingsTab::Midi, "MIDI devices"),
         (SettingsTab::Controls, "Controls"),
         (SettingsTab::Windows, "Windows plugins"),
+        (SettingsTab::Daws, "Other DAWs"),
         (SettingsTab::Updates, "Updates"),
         (SettingsTab::Performance, "Performance"),
     ];
@@ -346,6 +348,7 @@ pub fn show(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec<
                 SettingsTab::Midi => midi(ui, s, st, actions),
                 SettingsTab::Controls => controls(ui, s, st, actions),
                 SettingsTab::Windows => windows(ui, s, st, actions),
+                SettingsTab::Daws => daws(ui, s, st, actions),
                 SettingsTab::Updates => updates(ui, s, actions),
                 SettingsTab::Performance => performance(ui, s, st),
             }
@@ -1315,7 +1318,6 @@ fn capture(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec<A
 fn windows(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec<Action>) {
     windows_support(ui, s, actions);
     windows_plugins(ui, s, st, actions);
-    other_daws(ui, s, actions);
     section(
         ui,
         "Plugins from vendors' store apps",
@@ -1588,17 +1590,83 @@ fn windows_plugins(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &m
     );
 }
 
-/// The switch that gives other plugin hosts the Windows plugins too.
-fn other_daws(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<Action>) {
+// ---- Other DAWs ------------------------------------------------------------------------------
+
+fn daws(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec<Action>) {
+    merlin_plugin(ui, st, actions);
+    windows_in_daws(ui, s, actions);
+}
+
+/// The Merlin plugin: installed with the .deb, or from here.
+fn merlin_plugin(ui: &mut egui::Ui, st: &mut UiState, actions: &mut Vec<Action>) {
+    use crate::session::daw_plugin::{Standing, standing};
     section(
         ui,
-        "Bitwig and other DAWs",
+        "Merlin as an instrument",
+        "Your SoundFonts and SFZ instruments in Bitwig, REAPER and every other DAW that loads CLAP plugins: add the instrument called Merlin to a track. It has the same library as this app, with its folders, tags and favourites.",
+        |ui| {
+            // Looked at once in a while, not for every frame.
+            let now = ui.input(|i| i.time);
+            let standing = match st.daw_plugin {
+                Some((at, standing)) if (0.0..1.0).contains(&(now - at)) => standing,
+                _ => {
+                    let new = standing();
+                    st.daw_plugin = Some((now, new));
+                    new
+                }
+            };
+            let mut key = |ui: &mut egui::Ui, label: &str, on: bool| {
+                if hw::Cap::new(label).show(ui).clicked() {
+                    actions.push(Action::InstallDawPlugin(on));
+                    st.daw_plugin = None;
+                }
+            };
+            match standing {
+                Standing::System => status_line(
+                    ui,
+                    Status::Ok,
+                    "Installed. If your DAW does not list it yet, rescan plugins there.",
+                ),
+                Standing::Installed => {
+                    ui.horizontal(|ui| {
+                        status_line(
+                            ui,
+                            Status::Ok,
+                            "Installed in ~/.clap. If your DAW does not list it yet, rescan plugins there.",
+                        );
+                        key(ui, "Remove", false);
+                    });
+                    note(
+                        ui,
+                        "It is updated together with this app, which draws its window: keep the app.",
+                    );
+                }
+                Standing::Available => key(ui, "Install the plugin", true),
+                Standing::Missing => status_line(
+                    ui,
+                    Status::Warn,
+                    "This copy of Merlin came without the plugin file. Every download of version 0.18 and later has it.",
+                ),
+            }
+            note(
+                ui,
+                "A DAW installed as a Flatpak runs closed off from the plugins on your system; use the DAW's own package for this.",
+            );
+        },
+    );
+}
+
+/// The switch that gives other plugin hosts the Windows plugins too.
+fn windows_in_daws(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<Action>) {
+    section(
+        ui,
+        "Windows plugins in your DAWs",
         "Makes your Windows plugins show up in Bitwig, REAPER, Ardour and other DAWs, each as a plugin of its own, with the same Wine. The list follows this app: plugins you add appear there too, and ones you hide or ignore here, or that do not load, are left out.",
         |ui| {
             if s.installed_runtime().is_none() {
                 note(
                     ui,
-                    "Download Windows plugin support above first: the DAWs use it too.",
+                    "Download Windows plugin support first, in the Windows plugins tab: the DAWs use it too.",
                 );
                 return;
             }

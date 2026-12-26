@@ -1,13 +1,68 @@
 //! The browser (left panel): search, favourites, and loading an instrument into a slot by
-//! double-click or by dragging it onto a slot.
+//! double-click or by dragging it onto a slot. Its list is also the library of the Merlin
+//! plugin's window (see [`Shelf`]).
 
 use egui::{Color32, Popup, PopupCloseBehavior, RichText, vec2};
+use merlin_scanner::Found;
 
 use crate::icons;
 use crate::quirks;
 use crate::session::Session;
-use crate::tags::{self, Filter, Tag};
+use crate::tags::{self, Filter, Tag, Tags};
 use crate::ui::{Action, UiState, found_label};
+
+/// What the list needs to know about the instruments in it: the app's session has every kind of
+/// plugin, the plugin's window only sound files.
+pub trait Shelf {
+    fn found(&self) -> &[Found];
+    /// Changes whenever the instruments, their tags or the favourites do.
+    fn revision(&self) -> u64;
+    fn tags_at(&self, k: usize) -> Tags<'_>;
+    fn favorite_at(&self, k: usize) -> bool;
+    /// Why entry `k` should not be loaded.
+    fn trouble(&self, _k: usize) -> Option<Trouble> {
+        None
+    }
+    /// Entry `k` is what plays now (where only one can).
+    fn playing(&self, _k: usize) -> bool {
+        false
+    }
+    /// A click loads, where there is nowhere to drag to.
+    fn click_loads(&self) -> bool {
+        false
+    }
+}
+
+pub enum Trouble {
+    Unsupported(&'static str),
+    Crashed,
+}
+
+impl Shelf for Session {
+    fn found(&self) -> &[Found] {
+        &self.found
+    }
+    fn revision(&self) -> u64 {
+        self.browser_rev
+    }
+    fn tags_at(&self, k: usize) -> Tags<'_> {
+        Session::tags_at(self, k)
+    }
+    fn favorite_at(&self, k: usize) -> bool {
+        Session::favorite_at(self, k)
+    }
+    fn trouble(&self, k: usize) -> Option<Trouble> {
+        let f = &self.found[k];
+        match quirks::lookup(&f.info.id, f.windows).unsupported {
+            Some(why) => Some(Trouble::Unsupported(why)),
+            None => self
+                .quarantine
+                .get(&f.path, &f.info.id)
+                .is_some()
+                .then_some(Trouble::Crashed),
+        }
+    }
+}
 
 pub fn panel(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec<Action>) {
     if !st.browser_open {
@@ -82,84 +137,15 @@ pub fn panel(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec
             tag_filter(ui, &mut st.tag_filter);
             ui.separator();
 
-            let q = st.query.to_lowercase();
-            // Narrowed by a search, a filter or favourites: show everything that is left rather
-            // than make the user open branches to find it.
-            let force_open =
-                (!q.is_empty() || st.favs_only || st.tag_filter != Filter::Any).then_some(true);
-            // Worked out again only when the plugins, their tags or the search change, not for
-            // every frame.
-            let key = (s.browser_rev, q, st.favs_only, st.tag_filter);
-            if st.browser_cache.key.as_ref() != Some(&key) {
-                let shown = filter(s, &key.1, key.2, key.3);
-                st.browser_cache.tree = build_tree(s, &shown);
-                st.browser_cache.shown = shown;
-                st.browser_cache.key = Some(key);
-            }
-            let (shown, tree) = (&st.browser_cache.shown, &st.browser_cache.tree);
-
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    if shown.is_empty() {
-                        ui.label(RichText::new("nothing found").weak());
-                    }
-                    // The Favourites view is a plain list; in All, a favourite stays where it is
-                    // and only its star changes.
-                    if st.favs_only {
-                        for &k in shown {
-                            row(ui, s, k, true, actions);
-                        }
-                        return;
-                    }
-                    for family in &tree.families {
-                        let salt = family.name;
-                        branch(
-                            ui,
-                            icons::glyph_for(family.name, None),
-                            family.name,
-                            salt,
-                            family.count(),
-                            force_open,
-                            |ui| {
-                                for &k in &family.general {
-                                    row(ui, s, k, false, actions);
-                                }
-                                for (instrument, list) in &family.instruments {
-                                    let salt = format!("{}/{instrument}", family.name);
-                                    branch(
-                                        ui,
-                                        icons::glyph_for(family.name, Some(instrument)),
-                                        instrument,
-                                        &salt,
-                                        list.len(),
-                                        force_open,
-                                        |ui| {
-                                            for &k in list {
-                                                row(ui, s, k, false, actions);
-                                            }
-                                        },
-                                    );
-                                }
-                            },
-                        );
-                    }
-                    if !tree.untagged.is_empty() {
-                        branch(
-                            ui,
-                            icons::Glyph::Untagged,
-                            "Untagged",
-                            "untagged",
-                            tree.untagged.len(),
-                            force_open,
-                            |ui| {
-                                for &k in &tree.untagged {
-                                    row(ui, s, k, true, actions);
-                                }
-                            },
-                        );
-                    }
-                });
+            list(
+                ui,
+                s,
+                &st.query,
+                st.favs_only,
+                st.tag_filter,
+                &mut st.browser_cache,
+                actions,
+            );
             ui.separator();
             ui.label(
                 RichText::new("Double-click, or drag onto a slot. Right-click to tag.")
@@ -167,6 +153,122 @@ pub fn panel(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec
                     .weak(),
             );
         });
+}
+
+/// The instruments that match, in branches by family and instrument, or in one list when only
+/// the favourites are shown. Clicks come back as [`Action`]s about entry numbers.
+pub fn list(
+    ui: &mut egui::Ui,
+    s: &impl Shelf,
+    query: &str,
+    favs_only: bool,
+    tag_filter: Filter,
+    cache: &mut Cache,
+    actions: &mut Vec<Action>,
+) {
+    let q = query.to_lowercase();
+    // Narrowed by a search, a filter or favourites: show everything that is left rather
+    // than make the user open branches to find it.
+    let open = if !q.is_empty() || favs_only || tag_filter != Filter::Any {
+        Branches::Open
+    } else if s.click_loads() && s.found().len() <= FEW {
+        Branches::OpenAtFirst
+    } else {
+        Branches::ClosedAtFirst
+    };
+    // Worked out again only when the plugins, their tags or the search change, not for
+    // every frame.
+    let key = (s.revision(), q, favs_only, tag_filter);
+    if cache.key.as_ref() != Some(&key) {
+        let shown = filter(s, &key.1, key.2, key.3);
+        cache.tree = build_tree(s, &shown);
+        cache.shown = shown;
+        cache.key = Some(key);
+    }
+    let (shown, tree) = (&cache.shown, &cache.tree);
+
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            if shown.is_empty() {
+                let none_yet = favs_only && query.is_empty() && tag_filter == Filter::Any;
+                ui.label(
+                    RichText::new(if none_yet {
+                        "No favourites yet: press the star beside a name"
+                    } else {
+                        "nothing found"
+                    })
+                    .weak(),
+                );
+            }
+            // The Favourites view is a plain list; in All, a favourite stays where it is
+            // and only its star changes.
+            if favs_only {
+                for &k in shown {
+                    row(ui, s, k, true, actions);
+                }
+                return;
+            }
+            for family in &tree.families {
+                let salt = family.name;
+                branch(
+                    ui,
+                    icons::glyph_for(family.name, None),
+                    family.name,
+                    salt,
+                    family.count(),
+                    open,
+                    |ui| {
+                        for &k in &family.general {
+                            row(ui, s, k, false, actions);
+                        }
+                        for (instrument, list) in &family.instruments {
+                            let salt = format!("{}/{instrument}", family.name);
+                            branch(
+                                ui,
+                                icons::glyph_for(family.name, Some(instrument)),
+                                instrument,
+                                &salt,
+                                list.len(),
+                                open,
+                                |ui| {
+                                    for &k in list {
+                                        row(ui, s, k, false, actions);
+                                    }
+                                },
+                            );
+                        }
+                    },
+                );
+            }
+            if !tree.untagged.is_empty() {
+                branch(
+                    ui,
+                    icons::Glyph::Untagged,
+                    "Untagged",
+                    "untagged",
+                    tree.untagged.len(),
+                    open,
+                    |ui| {
+                        for &k in &tree.untagged {
+                            row(ui, s, k, true, actions);
+                        }
+                    },
+                );
+            }
+        });
+}
+
+/// So few instruments that the list needs no folding away.
+const FEW: usize = 24;
+
+/// How the branches of the tree are until the user opens or closes one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Branches {
+    /// All open, whatever the user did.
+    Open,
+    OpenAtFirst,
+    ClosedAtFirst,
 }
 
 /// The browser's filtered list and tree, kept between frames.
@@ -177,19 +279,26 @@ pub struct Cache {
     tree: Tree,
 }
 
+/// Is every word of the search (in lower case) in one of `texts`?
+pub fn matches(query: &str, texts: &[&str]) -> bool {
+    query.split_whitespace().all(|word| {
+        texts
+            .iter()
+            .any(|t| t.contains(word) || t.to_lowercase().contains(word))
+    })
+}
+
 /// The browser entries that match the search, the favourites switch and the tag filter.
-fn filter(s: &Session, q: &str, favs_only: bool, tag_filter: Filter) -> Vec<usize> {
-    (0..s.found.len())
+fn filter(s: &impl Shelf, q: &str, favs_only: bool, tag_filter: Filter) -> Vec<usize> {
+    (0..s.found().len())
         .filter(|&k| {
-            let f = &s.found[k];
+            let f = &s.found()[k];
             let tags = s.tags_at(k).list;
-            (q.is_empty()
-                || f.info.name.to_lowercase().contains(q)
-                || f.info.vendor.to_lowercase().contains(q)
-                || f.info.features.iter().any(|x| x.to_lowercase().contains(q))
-                || tags.iter().any(|t| t.label().to_lowercase().contains(q)))
-                && (!favs_only || s.favorite_at(k))
-                && tag_filter.matches(tags)
+            let mut words = vec![f.info.name.as_str(), f.info.vendor.as_str()];
+            words.extend(f.info.features.iter().map(String::as_str));
+            let tags_text: Vec<String> = tags.iter().map(|t| t.label()).collect();
+            words.extend(tags_text.iter().map(String::as_str));
+            matches(q, &words) && (!favs_only || s.favorite_at(k)) && tag_filter.matches(tags)
         })
         .collect()
 }
@@ -220,8 +329,8 @@ impl Family {
     }
 }
 
-fn build_tree(s: &Session, shown: &[usize]) -> Tree {
-    let mut placed = vec![false; s.found.len()];
+fn build_tree(s: &impl Shelf, shown: &[usize]) -> Tree {
+    let mut placed = vec![false; s.found().len()];
     let mut families = Vec::new();
     for (name, instruments) in tags::TAXONOMY {
         let mut family = Family {
@@ -273,14 +382,14 @@ fn branch(
     title: &str,
     id: &str,
     count: usize,
-    force_open: Option<bool>,
+    branches: Branches,
     body: impl FnOnce(&mut egui::Ui),
 ) {
     let key = ui.make_persistent_id(("browser-branch", id));
     let stored = ui
         .data_mut(|d| d.get_persisted::<bool>(key))
-        .unwrap_or(false);
-    let open = force_open.unwrap_or(stored);
+        .unwrap_or(branches == Branches::OpenAtFirst);
+    let open = stored || branches == Branches::Open;
     let head = ui
         .horizontal(|ui| {
             let (chevron, _) = ui.allocate_exact_size(vec2(12.0, 16.0), egui::Sense::hover());
@@ -318,10 +427,13 @@ fn branch(
     }
 }
 
-fn row(ui: &mut egui::Ui, s: &Session, k: usize, show_tags: bool, actions: &mut Vec<Action>) {
-    let f = &s.found[k];
-    let unsupported = quirks::lookup(&f.info.id, f.windows).unsupported;
-    let crashed = s.quarantine.get(&f.path, &f.info.id).is_some();
+fn row(ui: &mut egui::Ui, s: &impl Shelf, k: usize, show_tags: bool, actions: &mut Vec<Action>) {
+    let f = &s.found()[k];
+    let (unsupported, crashed) = match s.trouble(k) {
+        Some(Trouble::Unsupported(why)) => (Some(why), false),
+        Some(Trouble::Crashed) => (None, true),
+        None => (None, false),
+    };
     ui.horizontal(|ui| {
         let fav = s.favorite_at(k);
         if crate::hw::star(ui, fav)
@@ -350,16 +462,21 @@ fn row(ui: &mut egui::Ui, s: &Session, k: usize, show_tags: bool, actions: &mut 
             text = text.color(Color32::from_gray(100));
         } else if crashed {
             text = text.color(Color32::from_rgb(0xe0, 0x6c, 0x5a));
+        } else if s.playing(k) {
+            text = text.color(crate::hw::AMBER).strong();
         }
         let mut label = None;
         ui.vertical(|ui| {
             // One widget that clicks and drags, so a right-click is never taken by a drag layer
             // laid over the name.
             let name = ui.add(egui::Label::new(text).sense(egui::Sense::click_and_drag()));
-            if name.drag_started_by(egui::PointerButton::Primary) {
+            let drags = !s.click_loads();
+            if drags && name.drag_started_by(egui::PointerButton::Primary) {
                 name.dnd_set_drag_payload(k);
             }
-            if ui.ctx().is_being_dragged(name.id) {
+            if !drags {
+                name.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+            } else if ui.ctx().is_being_dragged(name.id) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 drag_preview(ui.ctx(), name.id, &found_label(f));
             } else {
@@ -391,9 +508,13 @@ fn row(ui: &mut egui::Ui, s: &Session, k: usize, show_tags: bool, actions: &mut 
                 f.path.display()
             ),
         };
-        let double_clicked = label.double_clicked();
+        let chosen = if s.click_loads() {
+            label.clicked()
+        } else {
+            label.double_clicked()
+        };
         label.on_hover_text(hover);
-        if unsupported.is_none() && double_clicked {
+        if unsupported.is_none() && chosen {
             actions.push(Action::BrowserLoad(k));
         }
     });
@@ -414,7 +535,7 @@ fn drag_preview(ctx: &egui::Context, id: egui::Id, name: &str) {
 }
 
 /// The two lists under the search box: a family, then an instrument of it.
-fn tag_filter(ui: &mut egui::Ui, filter: &mut Filter) {
+pub fn tag_filter(ui: &mut egui::Ui, filter: &mut Filter) {
     ui.horizontal(|ui| {
         let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
         egui::ComboBox::from_id_salt("tag_family")
@@ -456,14 +577,13 @@ fn tag_filter(ui: &mut egui::Ui, filter: &mut Filter) {
 
 /// Right-click on an entry: favourite it and tag it by family and instrument. The menu stays
 /// open while tags are ticked, since a plugin can have several.
-fn tag_menu(label: &egui::Response, s: &Session, k: usize, actions: &mut Vec<Action>) {
-    let f = &s.found[k];
-    let tags = s.tags_of(f);
+fn tag_menu(label: &egui::Response, s: &impl Shelf, k: usize, actions: &mut Vec<Action>) {
+    let tags = s.tags_at(k);
     let current = tags.list;
     Popup::context_menu(label)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            if ui.selectable_label(s.is_favorite(f), "Favourite").clicked() {
+            if ui.selectable_label(s.favorite_at(k), "Favourite").clicked() {
                 actions.push(Action::ToggleFavorite(k));
             }
             if ui
@@ -527,4 +647,18 @@ fn tag_menu(label: &egui::Response, s: &Session, k: usize, actions: &mut Vec<Act
                 actions.push(Action::ResetTags(k));
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_word_of_a_search_has_to_be_somewhere() {
+        let texts = ["MuseScore_General", "SoundFont"];
+        assert!(matches("", &texts));
+        assert!(matches("muse gen", &texts));
+        assert!(matches("soundfont general", &texts));
+        assert!(!matches("muse piano", &texts));
+    }
 }

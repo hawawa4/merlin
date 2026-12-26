@@ -21,11 +21,13 @@ pub enum Progress {
     Installing,
 }
 
-/// The programs of the tarball. The app looks for the first two next to itself, so all of them
-/// are replaced together; the bridge is only replaced where it was already put.
-const HELPERS: [(&str, bool); 3] = [
+/// The files of the tarball. The app looks for the first two next to itself, so all of them are
+/// replaced together, and installs the plugin for DAWs from there; the bridge is only replaced
+/// where it was already put.
+const HELPERS: [(&str, bool); 4] = [
     ("merlin-scan", true),
     ("merlin-plugin-host", true),
+    ("Merlin.clap", true),
     ("merlin-bridge", false),
 ];
 
@@ -318,6 +320,7 @@ mod tests {
             "merlin-scan",
             "merlin-plugin-host",
             "merlin-bridge",
+            "Merlin.clap",
         ] {
             std::fs::write(src.join(n), format!("new {n}")).unwrap();
         }
@@ -348,7 +351,8 @@ mod tests {
         };
         install_tarball(&asset, &sum, &live.join("merlin"), "9.9.9", &|_| {}).unwrap();
 
-        for n in ["merlin", "merlin-scan", "merlin-plugin-host"] {
+        // The plugin is new in this version, and is added.
+        for n in ["merlin", "merlin-scan", "merlin-plugin-host", "Merlin.clap"] {
             assert_eq!(
                 std::fs::read_to_string(live.join(n)).unwrap(),
                 format!("new {n}")
@@ -357,7 +361,7 @@ mod tests {
         // The bridge was not there, so it is not added.
         assert!(!live.join("merlin-bridge").exists());
         // No staging files left.
-        assert_eq!(std::fs::read_dir(&live).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(&live).unwrap().count(), 4);
     }
 
     #[test]

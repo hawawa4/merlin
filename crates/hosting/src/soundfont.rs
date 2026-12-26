@@ -20,7 +20,7 @@ use oxisynth::{GeneratorType, MidiEvent as OxiEvent, SoundFontId, Synth, SynthDe
 
 use crate::{
     Io, MidiEvent, MidiKind, ParamInfo, PluginEditor, PluginHandle, PluginInfo, PluginProcessor,
-    PresetInfo, ProcessStatus, SamplerTone,
+    PresetInfo, ProcessStatus, SamplerControls, SamplerTone,
 };
 
 /// oxisynth is quiet at FluidSynth's default 0.2: this is "1.0" on our level control, matched by ear
@@ -360,6 +360,14 @@ impl SoundFontPlugin {
         &self.fonts.fonts[0]
     }
 
+    /// The controls, for a thread that does not have the plugin itself.
+    pub fn controls(&self) -> Arc<dyn SamplerControls> {
+        Arc::new(Controls {
+            fonts: self.fonts.clone(),
+            shared: self.shared.clone(),
+        })
+    }
+
     /// The file a preset number lives in, for a folder.
     fn file_of(&self, bank: u16) -> Option<&str> {
         self.fonts
@@ -367,6 +375,30 @@ impl SoundFontPlugin {
             .iter()
             .find(|p| p.bank == bank)
             .and_then(|p| p.file.as_deref())
+    }
+}
+
+struct Controls {
+    fonts: Arc<Fonts>,
+    shared: Arc<Shared>,
+}
+
+impl SamplerControls for Controls {
+    fn preset(&self) -> (u16, u8) {
+        let p = self.shared.preset.load(Ordering::Relaxed);
+        ((p >> 8) as u16, p as u8)
+    }
+
+    fn set_preset(&self, bank: u16, program: u8) {
+        if self.fonts.has(bank, program) {
+            self.shared
+                .preset
+                .store(pack(bank, program), Ordering::Relaxed);
+        }
+    }
+
+    fn set_tone(&self, tone: SamplerTone) {
+        self.shared.set_tone(tone);
     }
 }
 

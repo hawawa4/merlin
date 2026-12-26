@@ -1,0 +1,23 @@
+[package]
+name = "merlin-clap"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Merlin's SoundFont and SFZ player as a CLAP instrument for other hosts (shipped as Merlin.clap)"
+
+[lib]
+# The rlib is what makes `cargo test` build the plugin file for tests/plugin.rs.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+merlin-sampler.workspace = true
+clack-plugin = "0.2"
+clack-extensions = { version = "0.2", features = ["clack-plugin", "audio-ports", "gui", "note-ports", "params", "render", "state"] }
+
+[dev-dependencies]
+merlin-hosting.workspace = true
+merlin-sampler.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+x11rb = "0.14"

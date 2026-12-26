@@ -11,6 +11,9 @@ through a built-in copy of [sfizz](https://sfz.tools/sfizz/)) and, through a Win
 yabridge runtime it downloads on request, 64-bit Windows plugins. The aim is that a Windows
 plugin works in the rack without you setting up Wine or yabridge yourself.
 
+It also comes as a plugin: the *Merlin* CLAP instrument plays the same SoundFonts and SFZ
+instruments, from the same library, [in Bitwig and other DAWs](#in-bitwig-and-other-daws).
+
 Merlin is **not a DAW**: no tracks, no routing matrix, no recording to arm. Recording is kept
 to three simple things:
 
@@ -32,7 +35,7 @@ Download a build from the [releases page](https://github.com/hawawa4/merlin/rele
 |---|---|
 | `merlin_VERSION_amd64.deb` | Debian, Ubuntu, PikaOS and derivatives: `sudo apt install ./merlin_*.deb` |
 | `merlin-VERSION-linux-amd64.AppImage` | anywhere else: `chmod +x` it and run it |
-| `merlin-VERSION-linux-amd64.tar.gz` | the four binaries, unpacked wherever you like |
+| `merlin-VERSION-linux-amd64.tar.gz` | the four binaries and the plugin, unpacked wherever you like |
 
 You need:
 
@@ -110,11 +113,22 @@ own Wine. Plugins bridged with `yabridgectl` work the same way.
 **Command line:** `merlin [--plugin-dir DIR]... [--rig FILE] [--fresh]`. `--plugin-dir` adds a
 plugin folder, `--rig` opens a rig, `--fresh` starts empty instead of reopening the last session.
 
-### Windows plugins in other hosts
+### In Bitwig and other DAWs
 
-Your Windows plugins can show up in Bitwig, REAPER, Ardour and other DAWs too: turn on Settings >
-Windows plugins > "Bitwig and other DAWs". The list follows Merlin's, without the plugins you hide.
+**Merlin as an instrument.** The Merlin plugin (CLAP) plays your SoundFonts and SFZ instruments in
+Bitwig, REAPER and any other DAW that loads CLAP plugins: add the instrument called *Merlin* to a
+track and click a sound. It has Merlin's library, with the same folders, tags and favourites, seven
+knobs to shape the sound (all of them automatable), and it follows program changes. The project
+remembers the instrument by its path, so keep the files where they are.
+
+The `.deb` installs it (`/usr/lib/clap/Merlin.clap`). With the AppImage or the tarball, press
+Settings > Other DAWs > *Install the plugin*. Keep the app installed: it draws the plugin's window.
+
+**Your Windows plugins.** Turn on Settings > Other DAWs > "Windows plugins in your DAWs" and each of
+them shows up there as a plugin of its own. The list follows Merlin's, without the plugins you hide.
 (`merlin-bridge` does the same from a terminal, without the app; see [docs/wine.md](docs/wine.md).)
+
+A DAW installed as a Flatpak runs closed off from both; use the DAW's own package.
 
 ## Limitations
 
@@ -153,6 +167,7 @@ Other recipes worth knowing:
   table to `docs/compat-matrix.md` (not committed). About a minute per Windows plugin.
 - `just e2e-controls`, `just fake-keyboard`, `just launchkey-probe`: MIDI mapping and
   controller checks, with or without hardware.
+- `just plugin-window`: the Merlin plugin's window without a DAW.
 - `just rt-status`: is realtime scheduling available on this machine?
 
 Tests: `cargo test --workspace` runs everything. CI runs only the `merlin-*` library crates,
@@ -189,6 +204,8 @@ hand with `just package-runtime` (see [docs/wine.md](docs/wine.md)).
   - `recorder`: the rolling MIDI capture, audio recordings (WAV), and reading MIDI files
   - `wine`: Windows plugin support: runtime download, prefix, bridges
   - `bridge`: `merlin-bridge`, the command line tool above
+  - `sampler`: the SoundFont and SFZ player of the Merlin plugin, without any plugin format
+  - `clap`: that player as a CLAP plugin (`Merlin.clap`)
   - `updater`: the in-app updater
 - [devices/](devices/): controller drivers that know nothing about the app
   ([devices/README.md](devices/README.md) explains how to write one).

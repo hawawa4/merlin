@@ -11,6 +11,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 pub enum Want {
     PluginDir,
     SoundDir,
+    /// A SoundFont or SFZ file, wherever it is.
+    SoundFile,
     CaptureDir,
     WineProgram,
     YabridgeDir,
@@ -27,7 +29,11 @@ impl Want {
     fn folder(self) -> bool {
         !matches!(
             self,
-            Self::WineProgram | Self::Installer | Self::BackingTrack(_) | Self::MidiFile
+            Self::SoundFile
+                | Self::WineProgram
+                | Self::Installer
+                | Self::BackingTrack(_)
+                | Self::MidiFile
         )
     }
 
@@ -43,6 +49,10 @@ impl Want {
                 "Audio files",
                 "*.wav *.WAV *.flac *.FLAC *.mp3 *.MP3 *.ogg *.OGG *.m4a *.M4A",
             )),
+            Self::SoundFile => Some((
+                "SoundFonts and SFZ instruments",
+                "*.sf2 *.SF2 *.sf3 *.SF3 *.sfz *.SFZ",
+            )),
             Self::MidiFile => Some(("MIDI files", "*.mid *.MID *.midi *.MIDI *.rmi *.kar")),
             _ => None,
         }
@@ -52,6 +62,7 @@ impl Want {
         match self {
             Self::PluginDir => "Choose a folder with plugins (any kind)",
             Self::SoundDir => "Choose a folder with SoundFonts or SFZ instruments",
+            Self::SoundFile => "Choose a SoundFont or SFZ instrument",
             Self::CaptureDir => "Choose where recordings and MIDI captures are saved",
             Self::WineProgram => "Choose the wine program",
             Self::YabridgeDir => "Choose the yabridge folder",

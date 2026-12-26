@@ -35,6 +35,7 @@ merlin-control = { path = "crates/control" }
 merlin-backing = { path = "crates/backing" }
 merlin-recorder = { path = "crates/recorder" }
 merlin-sfizz = { path = "crates/sfizz" }
+merlin-sampler = { path = "crates/sampler" }
 
 # Device support: independent of the app (see devices/README.md).
 surface-api = { path = "devices/surface-api" }

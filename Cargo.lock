@@ -373,6 +373,7 @@ dependencies = [
  "bitflags 2.13.2",
  "clack-common",
  "clack-host",
+ "clack-plugin",
  "clap-sys",
 ]
 
@@ -386,6 +387,16 @@ dependencies = [
  "clap-sys",
  "libloading 0.8.9",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "clack-plugin"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d36954ed91d485b42f8329b12618e6ec398cc806a8e1f5ae8a50ccaba1d9b94f"
+dependencies = [
+ "clack-common",
+ "clap-sys",
 ]
 
 [[package]]
@@ -1465,6 +1476,7 @@ dependencies = [
  "merlin-hosting",
  "merlin-model",
  "merlin-recorder",
+ "merlin-sampler",
  "merlin-sandbox",
  "merlin-scanner",
  "merlin-updater",
@@ -1515,6 +1527,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "merlin-clap"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clack-extensions",
+ "clack-plugin",
+ "merlin-hosting",
+ "merlin-sampler",
+ "serde_json",
+ "x11rb 0.14.0",
+]
+
+[[package]]
 name = "merlin-control"
 version = "0.0.0"
 dependencies = [
@@ -1535,6 +1560,7 @@ name = "merlin-embed"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "libloading 0.9.1",
  "merlin-hosting",
  "merlin-model",
  "x11rb 0.14.0",
@@ -1588,6 +1614,22 @@ name = "merlin-recorder"
 version = "0.0.0"
 dependencies = [
  "rtrb",
+]
+
+[[package]]
+name = "merlin-sampler"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "assert_no_alloc",
+ "libc",
+ "merlin-dsp",
+ "merlin-hosting",
+ "merlin-model",
+ "merlin-sandbox",
+ "rtrb",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -101,6 +101,22 @@ impl Default for SamplerTone {
     }
 }
 
+/// The controls of a sampler while it plays, for threads that do not have its [`PluginHandle`]
+/// (an audio thread following automation). Every call is a few atomics: real-time safe.
+pub trait SamplerControls: Send + Sync {
+    /// The selected `(bank, program)`, MIDI program changes included.
+    fn preset(&self) -> (u16, u8);
+    /// Selects a sound; ignored if the instrument has none there.
+    fn set_preset(&self, bank: u16, program: u8);
+    /// Shapes the sound, as far as the sampler can (see [`PluginHandle::tone`]; an SFZ
+    /// instrument only follows the tuning).
+    fn set_tone(&self, tone: SamplerTone);
+    /// A chosen sound is still being read from disk; the one before it plays meanwhile.
+    fn switching(&self) -> bool {
+        false
+    }
+}
+
 /// Something a plugin asked of the main thread. The app turns these into its own wakeups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HostEvent {

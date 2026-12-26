@@ -20,7 +20,7 @@ default:
 # Try it with `just fake-keyboard` in a second terminal, and map the action to a pad or a foot switch (MIDI map).
 # The app. Loads plugins from the standard CLAP folders plus test-assets (Linux and, through our patched Wine, Windows ones). Try: just dev --fresh      just dev --rig my.mrig
 dev *args:
-    cargo build -p merlin --release
+    cargo build -p merlin -p merlin-clap --release
     PATH="{{yabridge_dir}}:$PATH" WINELOADER={{patched_wine}} \
         WINEPREFIX="{{justfile_directory()}}/{{assets}}/wine/prefix-vblank" \
         target/release/merlin \
@@ -152,3 +152,9 @@ rt-status:
 # Windows plugins for other plugin hosts (REAPER, Bitwig, Ardour...). Try: just bridge --help
 bridge *args:
     cargo run --release -q -p merlin-bridge -- {{args}}
+
+# The Merlin plugin (SoundFonts and SFZ in a DAW) without a DAW: opens its window in a plain X11 window for
+# SECONDS, silently. To try it in a DAW, install it from this build with Settings > Other DAWs in `just dev`.
+plugin-window seconds="60":
+    cargo build --release -p merlin -p merlin-clap
+    cargo run --release -q -p merlin-clap --example window_host -- target/release/libmerlin_clap.so {{seconds}}

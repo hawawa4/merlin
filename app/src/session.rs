@@ -22,6 +22,7 @@ mod backing;
 mod capture;
 mod controls;
 mod daw;
+pub mod daw_plugin;
 mod loader;
 mod looper;
 mod macros;
@@ -921,8 +922,30 @@ impl Session {
 
     pub fn save_settings(&mut self) {
         self.browser_rev += 1;
+        let before = self.settings.clone();
         if let Err(e) = self.settings.save(&crate::paths::settings_file()) {
             self.say(format!("could not save the settings: {e:#}"));
+        }
+        self.follow_settings(&before);
+    }
+
+    /// Picks up what the window of a Merlin plugin in a DAW changed (favourites, tags, folders).
+    pub fn refresh_settings(&mut self) {
+        let before = self.settings.clone();
+        if self.settings.refresh(&crate::paths::settings_file()) {
+            self.browser_rev += 1;
+            self.follow_settings(&before);
+        }
+    }
+
+    /// Acts on library settings that came from another process.
+    fn follow_settings(&mut self, before: &Settings) {
+        let s = &self.settings;
+        if s.plugin_dirs != before.plugin_dirs || s.sound_dirs != before.sound_dirs {
+            self.rebuild_dirs();
+            self.start_scan(Vec::new());
+        } else if s.hidden_plugins != before.hidden_plugins {
+            self.refresh_found();
         }
     }
 
@@ -1381,9 +1404,11 @@ impl Session {
             merlin_scanner::with_feature(&self.entries, "instrument"),
             &merlin_scanner::default_sound_dirs(),
         );
+        let ours = |f: &Found| f.info.id == daw_plugin::ID;
         let hidden = &self.settings.hidden_plugins;
         (self.hidden, self.found) = all
             .into_iter()
+            .filter(|f| !ours(f))
             .partition(|f| hidden.contains(&Self::favorite_key(f)));
         let db = crate::autotag::Database::builtin();
         self.auto_tags = self

@@ -22,7 +22,7 @@ pub use midi::{MidiEvent, MidiKind};
 pub use open::open_plugin;
 pub use plugin::{
     AudioPriority, EditorSize, HostEvent, ParamInfo, PluginEditor, PluginHandle, PluginInfo,
-    PresetInfo, SamplerTone, Waker,
+    PresetInfo, SamplerControls, SamplerTone, Waker,
 };
 
 /// What a processor tells the engine after a block.

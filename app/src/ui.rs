@@ -226,6 +226,8 @@ pub enum Action {
     SyncWindows,
     /// Bridge the Windows plugins for other plugin hosts too, or stop.
     ShareWithDaws(bool),
+    /// Installs the Merlin plugin for DAWs in the user's plugin folder, or removes it.
+    InstallDawPlugin(bool),
     /// Show the Wine prefix in the file manager, making it first if it is not there yet.
     OpenWinePrefix,
     /// Download and install the Wine + yabridge runtime, then restart.
@@ -404,6 +406,8 @@ pub struct UiState {
     pub wine_text: String,
     pub yab_text: String,
     pub installer_text: String,
+    /// How the Merlin plugin for DAWs stands, and when we looked.
+    pub daw_plugin: Option<(f64, crate::session::daw_plugin::Standing)>,
     /// The mapping being composed on the Controls tab: what kind of action, and its numbers.
     pub new_kind: crate::settings_ui::ActionKind,
     pub new_slot: usize,
@@ -494,6 +498,7 @@ impl UiState {
             wine_text: String::new(),
             yab_text: String::new(),
             installer_text: String::new(),
+            daw_plugin: None,
             param_insert: None,
             param_query: String::new(),
             new_kind: Default::default(),
@@ -726,6 +731,7 @@ fn poll_dialog(ui: &egui::Ui, s: &mut Session, st: &mut UiState, actions: &mut V
             match want {
                 Want::PluginDir => actions.push(Action::AddDir(text)),
                 Want::SoundDir => actions.push(Action::AddSoundDir(text)),
+                Want::SoundFile => actions.push(Action::DropFile(path)),
                 Want::CaptureDir => actions.push(Action::SetCaptureDir(Some(path))),
                 Want::WineProgram => st.wine_text = text,
                 Want::YabridgeDir => st.yab_text = text,

@@ -25,7 +25,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::{
     Io, MidiEvent, MidiKind, ParamInfo, PluginEditor, PluginHandle, PluginInfo, PluginProcessor,
-    PresetInfo, ProcessStatus,
+    PresetInfo, ProcessStatus, SamplerControls, SamplerTone,
 };
 
 /// The id of a folder played as one instrument starts with this.
@@ -145,8 +145,12 @@ fn build(path: &Path, sample_rate: f64, max_block: u32) -> Result<Synth> {
 struct Shared {
     /// The file chosen (index into the files), by the UI or a MIDI program change.
     want: AtomicU32,
+    /// The file the audio thread plays, which follows `want` once it is loaded.
+    playing: AtomicU32,
     /// `f32` bits of the output level.
     gain: AtomicU32,
+    /// `f32` bits of the tuning, in cents.
+    tune: AtomicU32,
 }
 
 /// A synth on its way to the audio thread, with the file it plays.
@@ -195,9 +199,20 @@ impl SfzPlugin {
             collection,
             shared: Arc::new(Shared {
                 want: AtomicU32::new(0),
+                playing: AtomicU32::new(0),
                 gain: AtomicU32::new(1.0f32.to_bits()),
+                tune: AtomicU32::new(0.0f32.to_bits()),
             }),
             worker: None,
+        })
+    }
+
+    /// The controls, for a thread that does not have the plugin itself. The worker of an active
+    /// instrument notices a new choice by itself within a few hundredths of a second.
+    pub fn controls(&self) -> Arc<dyn SamplerControls> {
+        Arc::new(Controls {
+            count: self.files.len() as u32,
+            shared: self.shared.clone(),
         })
     }
 
@@ -207,6 +222,35 @@ impl SfzPlugin {
             w.thread.thread().unpark();
             // Not joined: it may be in the middle of a load. It frees what it holds and ends.
         }
+    }
+}
+
+struct Controls {
+    count: u32,
+    shared: Arc<Shared>,
+}
+
+impl SamplerControls for Controls {
+    fn preset(&self) -> (u16, u8) {
+        (0, self.shared.want.load(Ordering::Relaxed) as u8)
+    }
+
+    fn set_preset(&self, bank: u16, program: u8) {
+        if bank == 0 && u32::from(program) < self.count {
+            self.shared
+                .want
+                .store(u32::from(program), Ordering::Relaxed);
+        }
+    }
+
+    fn set_tone(&self, tone: SamplerTone) {
+        self.shared
+            .tune
+            .store(tone.clamped().fine_tune.to_bits(), Ordering::Relaxed);
+    }
+
+    fn switching(&self) -> bool {
+        self.shared.want.load(Ordering::Relaxed) != self.shared.playing.load(Ordering::Relaxed)
     }
 }
 
@@ -267,6 +311,7 @@ impl PluginHandle for SfzPlugin {
             .name("sfz-loader".into())
             .spawn(move || job.run())?;
         let waker = thread.thread().clone();
+        self.shared.playing.store(index, Ordering::Relaxed);
         self.worker = Some(Worker { stop, thread });
         Ok(Box::new(Processor {
             synth,
@@ -282,6 +327,7 @@ impl PluginHandle for SfzPlugin {
                 vec![0.0; max_block as usize].into_boxed_slice(),
             ],
             held: [false; 128],
+            tuned: 0.0,
             tail_frames: (TAIL.as_secs_f64() * sample_rate) as u64,
         }))
     }
@@ -461,6 +507,8 @@ struct Processor {
     scratch: [Box<[f32]>; 2],
     /// Keys down now, released on the old synth at a switch.
     held: [bool; 128],
+    /// The tuning `synth` has now, in cents.
+    tuned: f32,
     tail_frames: u64,
 }
 
@@ -476,6 +524,8 @@ impl Processor {
         };
         let mut old = std::mem::replace(&mut self.synth, synth);
         self.playing = index;
+        self.shared.playing.store(index, Ordering::Relaxed);
+        self.tuned = 0.0;
         // The new synth never saw these keys go down; the old one hears them go up now.
         for key in 0..128u8 {
             if std::mem::take(&mut self.held[key as usize]) {
@@ -487,6 +537,16 @@ impl Processor {
             synth: old,
             left: self.tail_frames,
         });
+    }
+
+    /// Follows the tuning control.
+    fn tune(&mut self) {
+        let cents = f32::from_bits(self.shared.tune.load(Ordering::Relaxed));
+        if cents != self.tuned {
+            self.tuned = cents;
+            self.synth
+                .set_tuning_frequency(440.0 * 2f32.powf(cents / 1200.0));
+        }
     }
 
     fn event(&mut self, ev: &MidiEvent, delay: u32) {
@@ -521,6 +581,7 @@ impl Processor {
 impl PluginProcessor for Processor {
     fn process(&mut self, io: &mut Io, events: &[MidiEvent]) -> ProcessStatus {
         self.take_new();
+        self.tune();
         let frames = io.frames();
         for ev in events {
             let delay = (ev.time as usize).min(frames.saturating_sub(1)) as u32;

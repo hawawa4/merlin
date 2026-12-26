@@ -11,6 +11,7 @@ mod limiter;
 mod reverb;
 mod util;
 
+pub use biquad::{Biquad, Coeffs};
 pub use chain::FxChain;
 pub use comp::Compressor;
 pub use delay::Delay;

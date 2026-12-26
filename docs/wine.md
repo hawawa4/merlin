@@ -70,7 +70,7 @@ The yabridge fork finds its own runtime, so a bridge also works when a DAW loads
 
 ## Windows plugins in Bitwig and other DAWs
 
-Settings → Windows plugins → "Bitwig and other DAWs" is one switch (`share_with_daws`). While it is on, every finished scan publishes the app's Windows plugins to `~/.clap`, `~/.vst3` and `~/.vst`, in `merlin-bridges/app` (`app/src/session/daw.rs`, `merlin_wine::daw::publish`). It mirrors the app's bridges, so it covers every prefix and folder the app knows, and leaves out plugins that are hidden, ignored, quarantined, unsupported (`quirks.rs`) or failed to load. Turning it off removes the bridges.
+Settings → Other DAWs → "Windows plugins in your DAWs" is one switch (`share_with_daws`). While it is on, every finished scan publishes the app's Windows plugins to `~/.clap`, `~/.vst3` and `~/.vst`, in `merlin-bridges/app` (`app/src/session/daw.rs`, `merlin_wine::daw::publish`). It mirrors the app's bridges, so it covers every prefix and folder the app knows, and leaves out plugins that are hidden, ignored, quarantined, unsupported (`quirks.rs`) or failed to load. Turning it off removes the bridges.
 
 A DAW in a Flatpak has its own `/tmp`, so it starts its own wineserver on the same prefix: do not run it and the app at the same time. A DAW from a normal package shares the app's.
 
