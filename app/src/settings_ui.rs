@@ -1315,6 +1315,7 @@ fn capture(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec<A
 fn windows(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &mut Vec<Action>) {
     windows_support(ui, s, actions);
     windows_plugins(ui, s, st, actions);
+    other_daws(ui, s, actions);
     section(
         ui,
         "Plugins from vendors' store apps",
@@ -1583,6 +1584,61 @@ fn windows_plugins(ui: &mut egui::Ui, s: &Session, st: &mut UiState, actions: &m
                     });
                 });
             progress(ui, s.windows_busy(), &s.windows_status);
+        },
+    );
+}
+
+/// The switch that gives other plugin hosts the Windows plugins too.
+fn other_daws(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<Action>) {
+    section(
+        ui,
+        "Bitwig and other DAWs",
+        "Makes your Windows plugins show up in Bitwig, REAPER, Ardour and other DAWs, each as a plugin of its own, with the same Wine. The list follows this app: plugins you add appear there too, and ones you hide or ignore here, or that do not load, are left out.",
+        |ui| {
+            if s.installed_runtime().is_none() {
+                note(
+                    ui,
+                    "Download Windows plugin support above first: the DAWs use it too.",
+                );
+                return;
+            }
+            let on = s.settings.share_with_daws;
+            ui.horizontal(|ui| {
+                if hw::Cap::new(if on { "On" } else { "Off" })
+                    .lit(on.then_some(hw::GREEN))
+                    .min_width(50.0)
+                    .show(ui)
+                    .on_hover_text("Turning it off only removes the bridges, never a plugin")
+                    .clicked()
+                {
+                    actions.push(Action::ShareWithDaws(!on));
+                }
+                if s.daw.busy() {
+                    hw::throbber(ui, hw::AMBER);
+                }
+                match &s.daw.last {
+                    Some(Err(e)) => status_line(ui, Status::Fail, e),
+                    Some(Ok(p)) if on => status_line(
+                        ui,
+                        Status::Ok,
+                        format!(
+                            "{} Windows plugin{} shared",
+                            p.plugins,
+                            if p.plugins == 1 { "" } else { "s" }
+                        ),
+                    ),
+                    _ => {}
+                }
+            });
+            if on {
+                note(
+                    ui,
+                    "Rescan plugins in your DAW, or restart it. If some are missing there, add these folders to its plugin locations:",
+                );
+                for dir in merlin_wine::layout::DawBridgeDirs::standard().all() {
+                    hw::command(ui, &dir.display().to_string());
+                }
+            }
         },
     );
 }

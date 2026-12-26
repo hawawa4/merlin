@@ -935,6 +935,10 @@ impl Running {
             Action::InstallCabinet => s.install_cabinet(),
             Action::LaunchWindowsApp(which) => s.launch_windows_app(&which),
             Action::SyncWindows => s.sync_windows_plugins(),
+            Action::ShareWithDaws(on) => {
+                s.set_share_with_daws(on);
+                Ok(())
+            }
             Action::OpenWinePrefix => s.open_wine_prefix(),
             Action::DropFile(path) => {
                 self.ui.drag_hint = None;
@@ -1694,6 +1698,8 @@ fn parse_script() -> Vec<(Duration, Action)> {
                 "install" => Action::InstallWindows(words.collect::<Vec<_>>().join(" ")),
                 "launch" => Action::LaunchWindowsApp(words.collect::<Vec<_>>().join(" ")),
                 "sync" => Action::SyncWindows,
+                // daws <on | off>
+                "daws" => Action::ShareWithDaws(words.next()? == "on"),
                 // map <cc N | note N | program> <action> [pickup]: any device, any channel
                 "map" => {
                     use merlin_model::{Mapping, Source, SourceKind, Takeover};

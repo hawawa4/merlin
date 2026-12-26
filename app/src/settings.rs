@@ -108,6 +108,8 @@ pub struct Settings {
     /// Plugins the user hid from the browser, by the same key as favourites. They are still
     /// scanned, so a rig that uses one keeps loading.
     pub hidden_plugins: Vec<String>,
+    /// Bridge the Windows plugins for other plugin hosts too (Bitwig, REAPER, ...).
+    pub share_with_daws: bool,
     /// Minutes of MIDI the capture keeps, always (0: off).
     pub capture_minutes: u32,
     /// Where captures are saved; `~/Music/Merlin` when unset.
@@ -136,6 +138,7 @@ impl Default for Settings {
             windows_vst2_dirs: Vec::new(),
             ignored_files: Vec::new(),
             hidden_plugins: Vec::new(),
+            share_with_daws: false,
             capture_minutes: 30,
             capture_dir: None,
             backing_dir: None,

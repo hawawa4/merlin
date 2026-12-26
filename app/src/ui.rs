@@ -224,6 +224,8 @@ pub enum Action {
     LaunchWindowsApp(String),
     /// Make bridges for the Windows plugins already in the prefix.
     SyncWindows,
+    /// Bridge the Windows plugins for other plugin hosts too, or stop.
+    ShareWithDaws(bool),
     /// Show the Wine prefix in the file manager, making it first if it is not there yet.
     OpenWinePrefix,
     /// Download and install the Wine + yabridge runtime, then restart.

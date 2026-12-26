@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub mod apps;
+pub mod daw;
 pub mod layout;
 pub mod runtime;
 pub mod version_info;
@@ -327,9 +328,10 @@ pub enum Placement {
     /// [`Runtime::bridge_env`]).
     #[default]
     Copy,
-    /// A symlink to the chainloader. The bridge finds its runtime from there (see
-    /// `vendor/yabridge/PATCHES.md`), so any plugin host can load it as it is, and a runtime
-    /// update reaches it without a new sync when the link goes through a stable path.
+    /// A symlink to a copy of the chainloader that only this bridge uses, made beside the
+    /// original (see [`daw`]). The bridge finds its runtime from there (see
+    /// `vendor/yabridge/PATCHES.md`), so any plugin host can load it as it is, and one that
+    /// loads many of them gets a library for each.
     Link,
 }
 
@@ -348,13 +350,9 @@ impl<'a> Chainloader<'a> {
                 path.display()
             );
         }
-        let bytes = match placement {
-            Placement::Copy => std::fs::read(path)?,
-            Placement::Link => Vec::new(),
-        };
         Ok(Self {
             path,
-            bytes,
+            bytes: std::fs::read(path)?,
             placement,
         })
     }
@@ -362,29 +360,46 @@ impl<'a> Chainloader<'a> {
     /// Is `bridge` already what this sync would make?
     fn is_placed(&self, bridge: &Path) -> bool {
         match self.placement {
+            // A link left from an earlier sync in the other mode is not a copy.
             Placement::Copy => {
-                // A link left from an earlier sync in the other mode is not a copy.
-                std::fs::symlink_metadata(bridge).is_ok_and(|m| m.is_file())
-                    && std::fs::read(bridge).is_ok_and(|b| b == self.bytes)
+                std::fs::symlink_metadata(bridge).is_ok_and(|m| m.is_file()) && self.is_copy(bridge)
             }
-            Placement::Link => std::fs::read_link(bridge).is_ok_and(|t| t == self.path),
+            Placement::Link => {
+                let own = daw::own_chainloader(self.path, bridge);
+                std::fs::read_link(bridge).is_ok_and(|t| t == own) && self.is_copy(&own)
+            }
         }
+    }
+
+    fn is_copy(&self, file: &Path) -> bool {
+        std::fs::read(file).is_ok_and(|b| b == self.bytes)
+    }
+
+    fn copy_to(&self, file: &Path) -> Result<()> {
+        let tmp = file.with_extension("tmp");
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&tmp, &self.bytes)
+            .with_context(|| format!("cannot write {}", tmp.display()))?;
+        set_executable(&tmp)?;
+        std::fs::rename(&tmp, file)?;
+        Ok(())
     }
 
     /// Makes `bridge`, beside it and then renamed, so a running host never sees half of one.
     fn place(&self, bridge: &Path) -> Result<()> {
-        let tmp = bridge.with_extension("tmp");
-        let _ = std::fs::remove_file(&tmp);
         match self.placement {
-            Placement::Copy => {
-                std::fs::write(&tmp, &self.bytes)?;
-                set_executable(&tmp)?;
+            Placement::Copy => self.copy_to(bridge),
+            Placement::Link => {
+                let own = daw::own_chainloader(self.path, bridge);
+                self.copy_to(&own)?;
+                let tmp = bridge.with_extension("tmp");
+                let _ = std::fs::remove_file(&tmp);
+                std::os::unix::fs::symlink(&own, &tmp)
+                    .with_context(|| format!("cannot link {}", bridge.display()))?;
+                std::fs::rename(&tmp, bridge)?;
+                Ok(())
             }
-            Placement::Link => std::os::unix::fs::symlink(self.path, &tmp)
-                .with_context(|| format!("cannot link {}", bridge.display()))?,
         }
-        std::fs::rename(&tmp, bridge)?;
-        Ok(())
     }
 }
 
@@ -1239,15 +1254,22 @@ mod tests {
     }
 
     #[test]
-    fn linked_bridges_point_at_the_chainloader_and_follow_it() {
+    fn linked_bridges_have_a_chainloader_each_and_follow_it() {
         let (rt, out) = fixture("linked");
         let report = rt.sync_clap_bridges_with(&out, Placement::Link).unwrap();
         assert_eq!(report.created.len(), 2);
         for name in ["Six Sines", "u-he/Diva"] {
             let bridge = out.join(format!("{name}.clap"));
-            assert_eq!(std::fs::read_link(&bridge).unwrap(), rt.chainloader());
+            let own = std::fs::read_link(&bridge).unwrap();
+            assert_eq!(own.parent(), rt.chainloader().parent());
+            assert_eq!(std::fs::read(&own).unwrap(), b"ELF chainloader");
             assert!(out.join(format!("{name}.clap-win")).exists());
         }
+        assert_ne!(
+            std::fs::read_link(out.join("Six Sines.clap")).unwrap(),
+            std::fs::read_link(out.join("u-he/Diva.clap")).unwrap(),
+            "a host loads a file once: two plugins must not share one"
+        );
         // Nothing to do the second time, and the chainloader itself is not rewritten.
         let again = rt.sync_clap_bridges_with(&out, Placement::Link).unwrap();
         assert_eq!((again.created.len(), again.unchanged), (0, 2));
@@ -1278,7 +1300,8 @@ mod tests {
         let report = rt.sync_vst3_bridges_with(&out, Placement::Link).unwrap();
         assert_eq!(report.created.len(), 3);
         let so = out.join("Podolski(x64).vst3/Contents/x86_64-linux/Podolski(x64).so");
-        assert_eq!(std::fs::read_link(&so).unwrap(), rt.vst3_chainloader());
+        let own = std::fs::read_link(&so).unwrap();
+        assert_eq!(own, daw::own_chainloader(&rt.vst3_chainloader(), &so));
         let again = rt.sync_vst3_bridges_with(&out, Placement::Link).unwrap();
         assert_eq!((again.created.len(), again.unchanged), (0, 3));
 
@@ -1296,7 +1319,8 @@ mod tests {
             .unwrap();
         assert_eq!(report.created.len(), 1);
         let bridge = vst2_out.join("VstPlugins/Synth.so");
-        assert_eq!(std::fs::read_link(&bridge).unwrap(), rt.vst2_chainloader());
+        assert_eq!(std::fs::read(&bridge).unwrap(), b"ELF vst2");
+        assert!(bridge.is_symlink());
     }
 
     #[test]

@@ -122,9 +122,12 @@ fn the_prefix_is_bridged_with_links_through_the_stable_runtime_path() {
     let bridge = h.clap_dir().join("wine-prefix/Synth.clap");
     let runtime = h.data().join("runtime");
     assert_eq!(
-        link(&bridge),
-        runtime.join("current/yabridge/libyabridge-chainloader-clap.so")
+        link(&bridge).parent().unwrap(),
+        runtime.join("daw/yabridge")
     );
+    assert_eq!(std::fs::read(&bridge).unwrap(), b"ELF");
+    let wine = runtime.join("daw/wine/bin/wine");
+    assert!(wine.exists(), "the runtime's Wine is beside it");
     assert!(h.clap_dir().join("wine-prefix/Synth.clap-win").exists());
     // `current` reaches the real runtime, and plugins outside every prefix get the prefix.
     assert_eq!(link(&runtime.join("current")), Path::new("wine-1_y"));

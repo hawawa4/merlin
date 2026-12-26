@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 use merlin_wine::runtime::{self, CURRENT_LINK, Installed};
-use merlin_wine::{Placement, Runtime, SyncReport};
+use merlin_wine::{Placement, Runtime, SyncReport, daw};
 
 use crate::Ctx;
 
@@ -76,8 +76,8 @@ pub fn prefix_containing(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// The runtime to make bridges for. Bridges link through `<runtime root>/current`, so a runtime
-/// update reaches them without another sync.
+/// The runtime to make bridges for. Bridges link into a folder that goes through `<runtime
+/// root>/current` (see [`daw::store`]), so a runtime update reaches them without another sync.
 pub fn runtime_for(ctx: &Ctx) -> Result<(Installed, Runtime)> {
     let root = &ctx.runtime_root;
     let installed = runtime::ensure_current(root)?.ok_or_else(|| {
@@ -88,7 +88,7 @@ pub fn runtime_for(ctx: &Ctx) -> Result<(Installed, Runtime)> {
     })?;
     let rt = Runtime {
         wine: root.join(CURRENT_LINK).join("wine/bin/wine"),
-        yabridge_dir: Installed::stable_yabridge_dir(root),
+        yabridge_dir: daw::store(root)?,
         prefix: ctx.prefix.clone(),
     };
     Ok((installed, rt))
@@ -153,6 +153,7 @@ pub fn run(ctx: &Ctx) -> Result<Totals> {
     for root in dirs.all() {
         prune(root, &wanted, &mut totals);
     }
+    daw::tidy(&ctx.runtime_root, dirs);
     Ok(totals)
 }
 
@@ -164,7 +165,8 @@ fn prune(root: &Path, wanted: &[String], totals: &mut Totals) {
     };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if wanted.contains(&name) || !e.path().is_dir() {
+        // The app's own share of the folder is not this tool's to remove.
+        if name == daw::APP_TAG || wanted.contains(&name) || !e.path().is_dir() {
             continue;
         }
         if only_links(&e.path()) {

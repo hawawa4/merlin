@@ -21,6 +21,7 @@ use std::sync::mpsc;
 mod backing;
 mod capture;
 mod controls;
+mod daw;
 mod loader;
 mod looper;
 mod macros;
@@ -351,6 +352,8 @@ pub struct Session {
     pub windows_apps: Vec<merlin_wine::WindowsApp>,
     /// The folders changed while a Windows job ran: sync again when it is done.
     windows_sync_again: bool,
+    /// Bridges of the Windows plugins for other plugin hosts.
+    pub daw: daw::DawShare,
     /// The Updates tab: what a check found and how an install is going.
     pub update: update::UpdateState,
     loader: loader::Loader,
@@ -486,6 +489,7 @@ impl Session {
             windows_status: String::new(),
             windows_apps: Vec::new(),
             windows_sync_again: false,
+            daw: Default::default(),
             update: Default::default(),
             loader: loader::Loader::new(proxy.clone()),
             apps_tx,
@@ -870,6 +874,7 @@ impl Session {
 
     /// Takes in what the Windows job reported.
     pub fn poll_windows(&mut self) {
+        self.poll_daw_bridges();
         if let Some(apps) = self.apps_rx.try_iter().last()
             && !self.apps_superseded
         {
@@ -958,6 +963,7 @@ impl Session {
             self.settings.hidden_plugins.push(key);
             self.save_settings();
             self.refresh_found();
+            self.refresh_daw_bridges();
         }
     }
 
@@ -967,6 +973,7 @@ impl Session {
         if self.settings.hidden_plugins.len() != before {
             self.save_settings();
             self.refresh_found();
+            self.refresh_daw_bridges();
         }
     }
 
@@ -979,6 +986,7 @@ impl Session {
         self.save_settings();
         self.entries.retain(|e| e.path != path);
         self.refresh_found();
+        self.refresh_daw_bridges();
     }
 
     pub fn unignore_file(&mut self, path: &Path) {
@@ -1472,6 +1480,8 @@ impl Session {
             let quiet = self.scan_quiet && !self.scan_probed;
             if let Some(forget) = self.scan_again.take() {
                 self.start_scan(forget);
+            } else {
+                self.refresh_daw_bridges();
             }
             if quiet {
                 return;

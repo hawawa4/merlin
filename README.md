@@ -112,9 +112,9 @@ plugin folder, `--rig` opens a rig, `--fresh` starts empty instead of reopening 
 
 ### Windows plugins in other hosts
 
-`merlin-bridge` makes the same Wine runtime available to REAPER, Bitwig, Ardour and other Linux
-plugin hosts, like `yabridgectl` with the runtime included: `merlin-bridge runtime install`,
-then `merlin-bridge sync`. See `merlin-bridge --help` and [docs/wine.md](docs/wine.md).
+Your Windows plugins can show up in Bitwig, REAPER, Ardour and other DAWs too: turn on Settings >
+Windows plugins > "Bitwig and other DAWs". The list follows Merlin's, without the plugins you hide.
+(`merlin-bridge` does the same from a terminal, without the app; see [docs/wine.md](docs/wine.md).)
 
 ## Limitations
 
