@@ -14,6 +14,7 @@
 //! Moving to a new sfizz version: change the three constants below, compare the new `common.mk`
 //! with the lists, and run `cargo test -p merlin-sfizz -p merlin-hosting`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,17 +30,90 @@ const SHA256: &str = "a9339eac7620d7f0f6b44bdfe860680fab73e66efad4b5f15b21198dd9
 /// 1. A voice whose sample cannot be had (it could not be read when the instrument was loaded, or
 ///    256 others are still waiting to be read) gives up before it is set up, but was rendered
 ///    once all the same, through a null pointer.
-const PATCHES: &[(&str, &str, &str)] = &[(
-    "Voice.cpp",
-    "    if (region == nullptr || region->disabled())
+/// 2. Synths share a few things across the process and made them without a lock, so instruments
+///    created or loaded at the same moment on different threads corrupted the heap: the silent
+///    wavetable (filled at its first use), the pool of loader threads (looked up outside its
+///    mutex) and the curves of flex envelopes (a hash map changed by every load). None of the
+///    three is touched while rendering.
+const PATCHES: &[(&str, &str, &str)] = &[
+    (
+        "Voice.cpp",
+        "    if (region == nullptr || region->disabled())
         return;
 
     const auto delay",
-    "    if (region == nullptr || region->disabled() || impl.state_ == State::cleanMeUp)
+        "    if (region == nullptr || region->disabled() || impl.state_ == State::cleanMeUp)
         return;
 
     const auto delay",
-)];
+    ),
+    (
+        "Wavetables.cpp",
+        "    static WavetableMulti wm;
+    static bool initialized { false };
+
+    if (!initialized) {
+        constexpr",
+        "    static const WavetableMulti wm = [] {
+        WavetableMulti wm;
+        constexpr",
+    ),
+    (
+        "Wavetables.cpp",
+        "        initialized = true;
+    }
+    return &wm;",
+        "        return wm;
+    }();
+    return &wm;",
+    ),
+    (
+        "FilePool.cpp",
+        "    threadPool = globalThreadPoolWeakPtr.lock();
+    if (threadPool)
+        return threadPool;
+
+    std::lock_guard<std::mutex> lock(globalThreadPoolMutex);",
+        "    std::lock_guard<std::mutex> lock(globalThreadPoolMutex);",
+    ),
+    (
+        "FlexEGDescription.cpp",
+        "#include <cmath>
+",
+        "#include <cmath>
+#include <mutex>
+",
+    ),
+    (
+        "FlexEGDescription.cpp",
+        "static FlexEGShapes& getShapeMap()
+",
+        "static std::mutex shapeMapMutex;
+
+static FlexEGShapes& getShapeMap()
+",
+    ),
+    (
+        "FlexEGDescription.cpp",
+        "    static FlexEGShapes& map = getShapeMap();
+
+    std::weak_ptr",
+        "    std::lock_guard<std::mutex> lock(shapeMapMutex);
+    static FlexEGShapes& map = getShapeMap();
+
+    std::weak_ptr",
+    ),
+    (
+        "FlexEGDescription.cpp",
+        "    static FlexEGShapes& map = getShapeMap();
+
+    for (",
+        "    std::lock_guard<std::mutex> lock(shapeMapMutex);
+    static FlexEGShapes& map = getShapeMap();
+
+    for (",
+    ),
+];
 
 /// sfizz itself.
 const SFIZZ: &[&str] = &[
@@ -370,15 +444,20 @@ fn source(workspace: &Path) -> PathBuf {
 fn patch(root: &Path) -> PathBuf {
     let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("patched");
     std::fs::create_dir_all(&dir).expect("the build folder is writable");
+    let mut files = BTreeMap::new();
     for (file, from, to) in PATCHES {
-        let ours = dir.join(file);
-        let source = std::fs::read_to_string(root.join("src/sfizz").join(file))
-            .unwrap_or_else(|e| panic!("sfizz's {file}: {e}"));
+        let source = files.entry(file).or_insert_with(|| {
+            std::fs::read_to_string(root.join("src/sfizz").join(file))
+                .unwrap_or_else(|e| panic!("sfizz's {file}: {e}"))
+        });
         assert!(
             source.matches(from).count() == 1,
-            "the patch for sfizz's {file} no longer fits; see PATCHES in build.rs"
+            "a patch for sfizz's {file} no longer fits; see PATCHES in build.rs"
         );
-        std::fs::write(&ours, source.replace(from, to)).expect("the build folder is writable");
+        *source = source.replace(from, to);
+    }
+    for (file, source) in files {
+        std::fs::write(dir.join(file), source).expect("the build folder is writable");
     }
     dir
 }
