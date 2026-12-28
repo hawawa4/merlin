@@ -12,9 +12,18 @@ updates:
   - package-ecosystem: docker
     directory: /build-support/wine
     schedule: { interval: monthly }
+    # The runtime needs at least the glibc of the image it is built in: a newer Ubuntu here would
+    # keep Windows plugins from running on older systems. Move it by hand (see docs/wine.md).
+    ignore:
+      - dependency-name: ubuntu
+        versions: ["> 24.04"]
   - package-ecosystem: docker
     directory: /build-support/yabridge
     schedule: { interval: monthly }
+    # The same base as the Wine image.
+    ignore:
+      - dependency-name: ubuntu
+        versions: ["> 24.04"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
