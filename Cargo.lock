@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "merlin"
-version = "0.18.1"
+version = "0.18.2"
 dependencies = [
  "anyhow",
  "egui",
