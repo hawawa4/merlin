@@ -11,16 +11,19 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
-    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
 };
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::well_known::CODEC_ID_MP3;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 /// Seconds of audio the ring holds ahead of the audio thread.
 const RING_SECS: usize = 3;
@@ -111,29 +114,34 @@ pub fn open(path: &Path, engine_rate: u32) -> Result<(StemReader, StemControl)> 
         hint.with_extension(ext);
     }
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    let probed = symphonia::default::get_probe()
-        .format(
+    let format = symphonia::default::get_probe()
+        .probe(
             &hint,
             stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|e| anyhow!("not an audio file this app can read ({e})"))?;
-    let format = probed.format;
     let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .first_track_known_codec(TrackType::Audio)
         .context("no audio in the file")?;
-    let params = track.codec_params.clone();
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(CodecParameters::audio)
+        .context("no audio in the file")?;
     let track_id = track.id;
     let rate = params
         .sample_rate
         .context("the file does not say its sample rate")?;
-    let channels = params.channels.map_or(2, |c| c.count()).max(1);
-    let seconds = params.n_frames.map(|n| n as f64 / f64::from(rate));
+    let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
+    let seconds = track.num_frames.map(|n| n as f64 / f64::from(rate));
+    // An MP3 plays with the short silence its encoder put before the music: leaving it out would
+    // move the songs people have already lined up with the click. (Vorbis needs its trimming, or
+    // it starts with a block that is not part of the music.)
+    let gapless = params.codec != CODEC_ID_MP3;
     let decoder = symphonia::default::get_codecs()
-        .make(&params, &DecoderOptions::default())
+        .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(gapless))
         .map_err(|e| anyhow!("no decoder for this file ({e})"))?;
 
     let ring = engine_rate as usize * RING_SECS * 2;
@@ -151,7 +159,6 @@ pub fn open(path: &Path, engine_rate: u32) -> Result<(StemReader, StemControl)> 
         filled: filled.clone(),
         from_rate: rate,
         to_rate: engine_rate,
-        channels,
     };
     let thread = std::thread::Builder::new()
         .name("backing-decoder".into())
@@ -181,8 +188,8 @@ pub fn open(path: &Path, engine_rate: u32) -> Result<(StemReader, StemControl)> 
 }
 
 struct Job {
-    format: Box<dyn symphonia::core::formats::FormatReader>,
-    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     tx: rtrb::Producer<f32>,
     stop: Arc<AtomicBool>,
@@ -190,7 +197,6 @@ struct Job {
     filled: Arc<AtomicUsize>,
     from_rate: u32,
     to_rate: u32,
-    channels: usize,
 }
 
 impl Job {
@@ -212,18 +218,19 @@ impl Job {
         let mut resampler = if self.from_rate != self.to_rate {
             let params = SincInterpolationParameters {
                 sinc_len: 128,
-                f_cutoff: 0.95,
+                f_cutoff: Some(0.95),
                 interpolation: SincInterpolationType::Linear,
                 oversampling_factor: 128,
                 window: WindowFunction::BlackmanHarris2,
             };
             Some(
-                SincFixedIn::<f32>::new(
+                Async::<f32>::new_sinc(
                     f64::from(self.to_rate) / f64::from(self.from_rate),
                     1.0,
-                    params,
+                    &params,
                     RESAMPLE_CHUNK,
                     2,
+                    FixedAsync::Input,
                 )
                 .map_err(|e| anyhow!("cannot resample: {e}"))?,
             )
@@ -233,8 +240,9 @@ impl Job {
         // The resampler's output starts this many frames late: leave them out so the stem lines
         // up with the click.
         let mut skip = resampler.as_ref().map_or(0, |r| r.output_delay());
-        let mut pending: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
-        let mut samples: Option<SampleBuffer<f32>> = None;
+        // Interleaved stereo waiting for the resampler.
+        let mut pending: Vec<f32> = Vec::new();
+        let mut samples: Vec<f32> = Vec::new();
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -244,12 +252,14 @@ impl Job {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let packet = match self.format.next_packet() {
-                Ok(p) => p,
+                Ok(Some(p)) => p,
+                Ok(None) => break,
+                // Cut off in the middle: what is there has played.
                 Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
                 Err(SymError::ResetRequired) => break,
                 Err(e) => return Err(anyhow!("reading the file failed: {e}")),
             };
-            if packet.track_id() != self.track_id {
+            if packet.track_id != self.track_id {
                 continue;
             }
             let decoded = match self.decoder.decode(&packet) {
@@ -258,15 +268,9 @@ impl Job {
                 Err(SymError::DecodeError(_)) => continue,
                 Err(e) => return Err(anyhow!("decoding failed: {e}")),
             };
-            let spec = *decoded.spec();
-            let buf =
-                samples.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
-            if buf.capacity() < decoded.capacity() * spec.channels.count() {
-                *buf = SampleBuffer::new(decoded.capacity() as u64, spec);
-            }
-            buf.copy_interleaved_ref(decoded);
-            let ch = self.channels.max(1);
-            for frame in buf.samples().chunks_exact(ch) {
+            decoded.copy_to_vec_interleaved(&mut samples);
+            let ch = decoded.spec().channels().count().max(1);
+            for frame in samples.chunks_exact(ch) {
                 let (l, r) = (frame[0], if ch > 1 { frame[1] } else { frame[0] });
                 match resampler.as_mut() {
                     None => {
@@ -275,17 +279,13 @@ impl Job {
                         }
                     }
                     Some(rs) => {
-                        pending[0].push(l);
-                        pending[1].push(r);
-                        if pending[0].len() >= rs.input_frames_next() {
-                            let out = rs
-                                .process(&pending, None)
-                                .map_err(|e| anyhow!("resampling failed: {e}"))?;
-                            pending[0].clear();
-                            pending[1].clear();
-                            let first = skip.min(out[0].len());
+                        pending.extend([l, r]);
+                        if pending.len() / 2 >= rs.input_frames_next() {
+                            let out = resample(rs, &pending)?;
+                            pending.clear();
+                            let first = skip.min(out.len() / 2);
                             skip -= first;
-                            for (&l, &r) in out[0][first..].iter().zip(&out[1][first..]) {
+                            for &[l, r] in out[first * 2..].as_chunks::<2>().0 {
                                 if !self.push(l, r) {
                                     return Ok(());
                                 }
@@ -297,18 +297,17 @@ impl Job {
         }
         // The tail: pad the last chunk with silence.
         if let Some(rs) = resampler.as_mut()
-            && !pending[0].is_empty()
+            && !pending.is_empty()
         {
-            let need = rs.input_frames_next();
-            let real = pending[0].len();
-            pending[0].resize(need, 0.0);
-            pending[1].resize(need, 0.0);
-            if let Ok(out) = rs.process(&pending, None) {
+            let real = pending.len() / 2;
+            pending.resize(rs.input_frames_next() * 2, 0.0);
+            if let Ok(out) = resample(rs, &pending) {
+                let frames = out.len() / 2;
                 let keep =
                     (real as f64 * f64::from(self.to_rate) / f64::from(self.from_rate)) as usize;
-                let from = skip.min(out[0].len());
-                let to = out[0].len().min(keep + skip).max(from);
-                for (&l, &r) in out[0][from..to].iter().zip(&out[1][from..to]) {
+                let from = skip.min(frames);
+                let to = frames.min(keep + skip).max(from);
+                for &[l, r] in out[from * 2..to * 2].as_chunks::<2>().0 {
                     if !self.push(l, r) {
                         return Ok(());
                     }
@@ -318,6 +317,15 @@ impl Job {
         self.eof.store(true, Ordering::Release);
         Ok(())
     }
+}
+
+/// Resamples one chunk of interleaved stereo.
+fn resample(rs: &mut Async<f32>, chunk: &[f32]) -> Result<Vec<f32>> {
+    let input = InterleavedSlice::new(chunk, 2, chunk.len() / 2)?;
+    let out = rs
+        .process(&input, None)
+        .map_err(|e| anyhow!("resampling failed: {e}"))?;
+    Ok(out.take_data())
 }
 
 #[cfg(test)]
@@ -400,6 +408,42 @@ mod tests {
         assert_eq!(l, r);
         let peak = l.iter().fold(0f32, |m, x| m.max(x.abs()));
         assert!((0.45..0.55).contains(&peak), "{peak}");
+    }
+
+    /// `tests/files` hold one second at 44.1 kHz: silence, then a sine from 0.25 s on. Where the
+    /// sine starts is what keeps a song on the click, so it must not move with a new decoder.
+    #[test]
+    fn every_format_starts_where_it_should() {
+        // How late the encoder made it, in seconds: the decoders leave that silence in.
+        for (file, late) in [
+            ("sine.flac", 0.0),
+            ("sine.ogg", 0.0),
+            ("sine.mp3", 1105.0 / 44_100.0),
+            ("sine.m4a", 1024.0 / 44_100.0),
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/files")
+                .join(file);
+            for rate in [44_100, 48_000, 96_000] {
+                let (mut reader, control) = open(&path, rate).unwrap();
+                assert_eq!(control.info.channels, 1, "{file}");
+                let (l, r) = drain(&mut reader);
+                assert_eq!(l, r);
+                let secs = l.len() as f32 / rate as f32;
+                assert!((0.99..1.08).contains(&secs), "{file} at {rate}: {secs} s");
+                // The upward zero crossings of the sine, well after it started.
+                let from = rate as usize / 2;
+                let up = (from..).find(|&i| l[i] <= 0.0 && l[i + 1] > 0.0).unwrap();
+                let at = up as f32 + l[up] / (l[up] - l[up + 1]);
+                let periods = (at / rate as f32 - 0.25 - late) * 440.0;
+                let off = (periods - periods.round()) / 440.0;
+                assert!(off.abs() < 0.000_05, "{file} at {rate}: {off} s off");
+                // And the right period of it.
+                let start = l.iter().position(|x| x.abs() > 0.1).unwrap() as f32 / rate as f32;
+                let off = start - 0.25 - late;
+                assert!(off.abs() < 0.001, "{file} at {rate}: starts {off} s off");
+            }
+        }
     }
 
     #[test]
