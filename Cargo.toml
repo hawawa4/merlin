@@ -10,7 +10,7 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
-jack = "0.13"
+jack = "0.14"
 rtrb = "0.4"
 assert_no_alloc = "1.1"
 libloading = "0.9"
